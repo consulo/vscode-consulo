@@ -1,0 +1,67 @@
+# Consulo for VS Code
+
+Runs [Consulo](https://consulo.io) as a language server for VS Code and VSCodium: Consulo's code insight,
+refactorings, build and run, and its plugins, in the editor.
+
+## Install
+
+Download `consulo-lsp-server-<version>.vsix` from the
+[releases](https://github.com/consulo/vscode-consulo/releases) and install it:
+
+```bash
+code --install-extension consulo-lsp-server-<version>.vsix
+```
+
+(`codium --install-extension …` for VSCodium, or *Extensions: Install from VSIX…* in the command palette.)
+
+The extension starts the Consulo language server itself.
+
+### Java
+
+The server runs on JDK 25 or newer. The extension takes the first of these which is new enough:
+
+1. the setting `consulo.server.java` (the home of a JDK, or its `java`)
+2. the environment variable `CONSULO_LSP_SERVER_JDK`
+3. a JDK the extension downloaded
+4. `JAVA_HOME`
+5. `java` on the `PATH`
+
+When none is, it asks to download Eclipse Temurin JDK 25 from adoptium.net, or to choose a JDK.
+
+## What it does
+
+- code insight of the Consulo plugins: highlighting, diagnostics, completion, hover, navigation, references,
+  inlay hints, folding, formatting, structure of the file
+- quick fixes and intentions as code actions; refactorings show the changes in VS Code's Refactor Preview
+- build the project, run from code lenses
+- **Consulo** view in the activity bar:
+  - *Installed*: the plugins of the server, whether each is loaded, uninstall
+  - *Marketplace*: the plugins of the Consulo hub, install
+  - *Updates*: newer versions of the plugins and of the server, checked once a day
+  - a restart of the server applies what changed
+- file types and icons of the plugins, and the product icon themes *Consulo Icons (Dark)* / *(Light)*
+
+## Settings
+
+| Setting | |
+|---|---|
+| `consulo.server.java` | the JDK the server runs on |
+| `consulo.server.home` | a Consulo language server of your own; empty means the one the extension manages |
+| `consulo.server.vmOptions` | options of the server's java process (default `-Xmx2g`) |
+| `consulo.server.configPath`, `consulo.server.systemPath` | where the server keeps settings, plugins, caches; empty means the storage of the extension |
+| `consulo.languages.autoReload` | reload the window without asking when the file types of the server change |
+
+Commands: *Consulo: Restart Server*, *Consulo: Check for Updates*, *Consulo: Search Plugins*.
+
+## Build
+
+```bash
+npm run package
+```
+
+writes `consulo-lsp-server-<version>.vsix`. A tag `v<version>` (the version of `package.json`) builds it on GitHub and
+publishes it as a release.
+
+## License
+
+[Apache License 2.0](LICENSE.txt)

@@ -1,0 +1,778 @@
+const vscode = require('vscode');
+const net = require('net');
+const childProcess = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const languages = require('./languages');
+const icons = require('./icons');
+const structure = require('./structure');
+const progress = require('./progress');
+const run = require('./run');
+const plugins = require('./plugins');
+const jdk = require('./jdk');
+
+let connection;
+let serverProcess;
+let buffer = Buffer.alloc(0);
+let nextId = 1;
+const pending = new Map();
+let channel;
+let logFile;
+
+function log(text) {
+    channel.appendLine(text);
+    if (logFile) {
+        fs.appendFileSync(logFile, new Date().toISOString() + ' ' + text + '\n');
+    }
+}
+
+function write(message) {
+    const body = Buffer.from(JSON.stringify(message), 'utf8');
+    connection.write(Buffer.concat([Buffer.from('Content-Length: ' + body.length + '\r\n\r\n', 'ascii'), body]));
+}
+
+function request(method, params) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject, method });
+        write({ jsonrpc: '2.0', id, method, params });
+    });
+}
+
+function notify(method, params) {
+    write({ jsonrpc: '2.0', method, params });
+}
+
+function onData(chunk) {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (true) {
+        const headerEnd = buffer.indexOf('\r\n\r\n');
+        if (headerEnd < 0) {
+            return;
+        }
+        const match = /content-length:\s*(\d+)/i.exec(buffer.slice(0, headerEnd).toString('ascii'));
+        const length = parseInt(match[1], 10);
+        const start = headerEnd + 4;
+        if (buffer.length < start + length) {
+            return;
+        }
+        const message = JSON.parse(buffer.slice(start, start + length).toString('utf8'));
+        buffer = buffer.slice(start + length);
+        onMessage(message);
+    }
+}
+
+function onMessage(message) {
+    if (message.method && message.id !== undefined) {
+        onServerRequest(message);
+        return;
+    }
+    if (message.method) {
+        onServerNotification(message);
+        return;
+    }
+    const entry = pending.get(message.id);
+    if (!entry) {
+        return;
+    }
+    pending.delete(message.id);
+    if (message.error) {
+        log(entry.method + ' failed: ' + message.error.message);
+        entry.reject(new Error(message.error.message));
+    }
+    else {
+        entry.resolve(message.result);
+    }
+}
+
+const SEVERITIES = { 1: vscode.DiagnosticSeverity.Error, 2: vscode.DiagnosticSeverity.Warning, 3: vscode.DiagnosticSeverity.Information };
+let diagnostics;
+const tokensChanged = new vscode.EventEmitter();
+const inlayHintsChanged = new vscode.EventEmitter();
+const codeLensesChanged = new vscode.EventEmitter();
+
+function onServerNotification(message) {
+    if (message.method === 'consulo/run/started') {
+        run.started(message.params, notify);
+        return;
+    }
+    if (message.method === 'consulo/run/output') {
+        run.output(message.params);
+        return;
+    }
+    if (message.method === 'consulo/run/terminated') {
+        run.terminated(message.params);
+        return;
+    }
+    if (message.method === '$/progress') {
+        progress.handle(message.params, log);
+        return;
+    }
+    if (message.method === 'textDocument/publishDiagnostics') {
+        const params = message.params;
+        const items = (params.diagnostics || []).map(item => {
+            const range = new vscode.Range(item.range.start.line, item.range.start.character, item.range.end.line, item.range.end.character);
+            const diagnostic = new vscode.Diagnostic(range, item.message, SEVERITIES[item.severity]);
+            diagnostic.source = item.source;
+            return diagnostic;
+        });
+        diagnostics.set(vscode.Uri.parse(params.uri), items);
+        log('diagnostics v' + params.version + ' -> ' + JSON.stringify(items.map(item => item.message)));
+    }
+}
+
+function toWorkspaceEdit(lspEdit) {
+    const edit = new vscode.WorkspaceEdit();
+    if (!lspEdit) {
+        return edit;
+    }
+    // an edit under an annotation which needs confirmation goes to the refactoring preview first
+    const annotations = lspEdit.changeAnnotations || {};
+    const metadata = id => {
+        const annotation = id && annotations[id];
+        return annotation
+            ? { label: annotation.label, description: annotation.description, needsConfirmation: !!annotation.needsConfirmation }
+            : undefined;
+    };
+    const add = (uri, textEdit) => {
+        const range = textEdit.range;
+        edit.replace(
+            vscode.Uri.parse(uri),
+            new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character),
+            textEdit.newText,
+            metadata(textEdit.annotationId)
+        );
+    };
+    const changes = lspEdit.changes || {};
+    for (const uri of Object.keys(changes)) {
+        changes[uri].forEach(textEdit => add(uri, textEdit));
+    }
+    for (const documentChange of lspEdit.documentChanges || []) {
+        documentChange.edits.forEach(textEdit => add(documentChange.textDocument.uri, textEdit));
+    }
+    return edit;
+}
+
+async function onServerRequest(message) {
+    if (message.method === 'workspace/semanticTokens/refresh') {
+        tokensChanged.fire();
+        write({ jsonrpc: '2.0', id: message.id, result: null });
+        return;
+    }
+    if (message.method === 'window/workDoneProgress/create') {
+        write({ jsonrpc: '2.0', id: message.id, result: null });
+        return;
+    }
+    if (message.method === 'workspace/codeLens/refresh') {
+        codeLensesChanged.fire();
+        write({ jsonrpc: '2.0', id: message.id, result: null });
+        return;
+    }
+    if (message.method === 'workspace/inlayHint/refresh') {
+        inlayHintsChanged.fire();
+        write({ jsonrpc: '2.0', id: message.id, result: null });
+        return;
+    }
+    if (message.method === 'workspace/applyEdit') {
+        // what Consulo changed on its own, a quick fix or a refactoring; the change comes back to it as an edit of ours
+        const edit = toWorkspaceEdit(message.params.edit);
+        log('applyEdit ' + JSON.stringify(message.params.edit));
+        let applied = false;
+        try {
+            applied = await vscode.workspace.applyEdit(edit, { isRefactoring: !!message.params.label });
+        }
+        catch (error) {
+            log('applyEdit: ' + error.message);
+        }
+        write({ jsonrpc: '2.0', id: message.id, result: { applied } });
+        return;
+    }
+    if (message.method === 'window/showMessageRequest') {
+        const params = message.params;
+        const titles = (params.actions || []).map(action => action.title);
+        const show = params.type === 1 ? vscode.window.showErrorMessage
+            : params.type === 2 ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+        const chosen = await show(params.message, { modal: true }, ...titles);
+        write({ jsonrpc: '2.0', id: message.id, result: chosen ? { title: chosen } : null });
+        return;
+    }
+    write({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found: ' + message.method } });
+}
+
+// files on disk, and files Consulo serves itself: classes and sources inside the archives of libraries
+const SELECTOR = [{ scheme: 'file' }, { scheme: 'consulo-vfs' }];
+
+/**
+ * HTML goes into Markdown as it is, with one catch: a blank line ends an HTML block, and an indented line after it
+ * is then read as a code block. So outside of preformatted text the lines lose their indent and the blank ones go.
+ */
+function htmlForMarkdown(html) {
+    return html.split(/(<pre[\s\S]*?<\/pre>)/i)
+        .map((part, index) => index % 2 === 1
+            ? part.replace(/\n[ \t]*(?=\n)/g, '\n&nbsp;')
+            : part.split('\n').map(line => line.trim()).filter(line => line.length > 0).join('\n'))
+        .join('');
+}
+
+function isOurs(document) {
+    return document.uri.scheme === 'file' || document.uri.scheme === 'consulo-vfs';
+}
+
+function didOpen(document) {
+    if (!isOurs(document)) {
+        return;
+    }
+    notify('textDocument/didOpen', {
+        textDocument: { uri: document.uri.toString(), languageId: document.languageId, version: document.version, text: document.getText() }
+    });
+    log('didOpen ' + (document.uri.scheme === 'file' ? document.uri.fsPath : document.uri.toString()));
+}
+
+const MANAGED_HOME_KEY = 'consulo.server.managedHome';
+const PREVIOUS_HOME_KEY = 'consulo.server.previousHome';
+
+/**
+ * The builds of the server the extension downloaded live in its storage: they are switched to by an update, and the
+ * build updated from is removed once the server starts from the new one.
+ */
+function serverBuilds(context) {
+    const configuration = vscode.workspace.getConfiguration('consulo');
+    return {
+        /**
+         * @return whether the extension picks the build of the server, which it does unless "consulo.server.home" is set
+         */
+        isManaged: () => configuration.get('lsp.transport', 'stdio') === 'stdio' && !configuration.get('server.home', ''),
+        directoryFor: version => path.join(context.globalStorageUri.fsPath, 'builds', String(version).replace(/[^\w.-]/g, '_')),
+        switchTo: async home => {
+            const current = context.globalState.get(MANAGED_HOME_KEY, '');
+            if (current && current !== home) {
+                await context.globalState.update(PREVIOUS_HOME_KEY, current);
+            }
+            await context.globalState.update(MANAGED_HOME_KEY, home);
+        }
+    };
+}
+
+function removePreviousBuild(context, home) {
+    const previous = context.globalState.get(PREVIOUS_HOME_KEY, '');
+    const builds = path.join(context.globalStorageUri.fsPath, 'builds');
+    if (!previous || previous === home || !previous.startsWith(builds + path.sep)) {
+        return;
+    }
+    const build = path.join(builds, path.relative(builds, previous).split(path.sep)[0]);
+    try {
+        fs.rmSync(build, { recursive: true, force: true });
+        log('removed the previous build ' + build);
+    }
+    catch (error) {
+        log('the previous build was not removed: ' + error.message);
+    }
+    context.globalState.update(PREVIOUS_HOME_KEY, undefined);
+}
+
+/**
+ * Starts the server as a child process which talks over its standard streams; what it prints to its error stream
+ * goes to the output channel.
+ */
+async function startServer(context, configuration) {
+    const home = configuration.get('server.home', '') || context.globalState.get(MANAGED_HOME_KEY, '');
+    if (!home || !fs.existsSync(path.join(home, 'boot'))) {
+        vscode.window.showErrorMessage('Consulo: set "consulo.server.home" to the platform directory of Consulo (the one with "boot" in it).');
+        return false;
+    }
+    removePreviousBuild(context, home);
+
+    const storage = context.globalStorageUri.fsPath;
+    const configPath = configuration.get('server.configPath', '') || path.join(storage, 'config');
+    const systemPath = configuration.get('server.systemPath', '') || path.join(storage, 'system');
+    const java = await jdk.resolveJava(context, configuration, log);
+    if (!java) {
+        log('no JDK ' + jdk.REQUIRED_VERSION + ' to start the server with');
+        return false;
+    }
+    const separator = process.platform === 'win32' ? ';' : ':';
+    fs.mkdirSync(path.join(systemPath, 'tmp'), { recursive: true });
+
+    const args = [
+        ...configuration.get('server.vmOptions', []),
+        '--add-opens=java.base/java.lang=ALL-UNNAMED',
+        '-Dfile.encoding=UTF-8',
+        '-classpath', path.join(home, 'boot', '*'),
+        '-Dconsulo.home.path=' + home,
+        '-Dconsulo.config.path=' + configPath,
+        '-Dconsulo.system.path=' + systemPath,
+        '-Dconsulo.plugins.paths=' + [path.join(home, 'plugins'), path.join(configPath, 'plugins')].join(separator),
+        '-Dconsulo.install.plugins.path=' + path.join(configPath, 'plugins'),
+        '-Djava.io.tmpdir=' + path.join(systemPath, 'tmp'),
+        'consulo.lsp.boot.main.Main',
+        '--stdio'
+    ];
+
+    log('starting ' + java + ' ' + args.join(' '));
+    serverProcess = childProcess.spawn(java, args, { cwd: home, stdio: ['pipe', 'pipe', 'pipe'] });
+    serverProcess.stdout.on('data', onData);
+    serverProcess.stderr.on('data', data => channel.append(data.toString()));
+    serverProcess.on('error', error => {
+        log('server failed to start: ' + error.message);
+        vscode.window.showErrorMessage('Consulo: the server failed to start: ' + error.message);
+    });
+    serverProcess.on('exit', code => {
+        log('server exited with ' + code);
+        serverProcess = undefined;
+    });
+    connection = { write: data => serverProcess && serverProcess.stdin.write(data), end: () => serverProcess && serverProcess.stdin.end() };
+    return true;
+}
+
+async function activate(context) {
+    channel = vscode.window.createOutputChannel('Consulo');
+    diagnostics = vscode.languages.createDiagnosticCollection('consulo');
+    context.subscriptions.push(diagnostics);
+    const folders = vscode.workspace.workspaceFolders || [];
+    // the log stays out of the workspace, where Consulo would index it as a file of the project
+    fs.mkdirSync(context.logUri.fsPath, { recursive: true });
+    logFile = path.join(context.logUri.fsPath, 'consulo-vscode.log');
+
+    const configuration = vscode.workspace.getConfiguration('consulo');
+    if (configuration.get('lsp.transport', 'stdio') === 'stdio') {
+        if (!await startServer(context, configuration)) {
+            return;
+        }
+    }
+    else {
+        const port = configuration.get('lsp.port', 47411);
+        const socket = net.createConnection({ host: '127.0.0.1', port });
+        socket.on('data', onData);
+        socket.on('error', error => log('connection error: ' + error.message));
+        await new Promise(resolve => socket.once('connect', resolve));
+        connection = { write: data => socket.write(data), end: () => socket.end() };
+        log('connected to 127.0.0.1:' + port);
+    }
+
+    const result = await request('initialize', {
+        processId: process.pid,
+        rootUri: folders.length > 0 ? folders[0].uri.toString() : null,
+        workspaceFolders: folders.map(folder => ({ uri: folder.uri.toString(), name: folder.name })),
+        capabilities: {}
+    });
+    log('initialized: ' + JSON.stringify(result.capabilities));
+    notify('initialized', {});
+
+    icons.init(context, log);
+    languages.sync(context, request, log).catch(error => log('languages: ' + error.message));
+
+    vscode.workspace.textDocuments.forEach(didOpen);
+    structure.register(context, request, log);
+    const experimental = result.capabilities.experimental || {};
+    const methods = new Set((experimental.consulo && experimental.consulo.methods) || []);
+    if (methods.has('consulo/build')) {
+        run.registerBuild(context, request, log);
+    }
+    if (methods.has('consulo/runFromContext')) {
+        run.registerRun(context, request, notify, log);
+    }
+    if (methods.has('consulo/plugins/list')) {
+        plugins.register(context, request, log, restartServer, methods, serverBuilds(context));
+    }
+
+    const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
+    status.text = '$(' + languages.iconName('consulo.platform.base.PlatformIconGroup@icon16') + ') Consulo';
+    status.tooltip = 'Connected to the Consulo language server';
+    status.show();
+    context.subscriptions.push(status);
+    context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(didOpen));
+    context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(document => {
+        if (isOurs(document)) {
+            notify('textDocument/didClose', { textDocument: { uri: document.uri.toString() } });
+        }
+    }));
+    context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => {
+        if (!isOurs(event.document) || event.contentChanges.length === 0) {
+            return;
+        }
+        notify('textDocument/didChange', {
+            textDocument: { uri: event.document.uri.toString(), version: event.document.version },
+            contentChanges: event.contentChanges.map(change => ({
+                range: {
+                    start: { line: change.range.start.line, character: change.range.start.character },
+                    end: { line: change.range.end.line, character: change.range.end.character }
+                },
+                text: change.text
+            }))
+        });
+    }));
+
+    const tokensOptions = result.capabilities.semanticTokensProvider;
+    if (tokensOptions) {
+        const legend = new vscode.SemanticTokensLegend(tokensOptions.legend.tokenTypes, tokensOptions.legend.tokenModifiers || []);
+        context.subscriptions.push(vscode.languages.registerDocumentSemanticTokensProvider(SELECTOR, {
+            onDidChangeSemanticTokens: tokensChanged.event,
+            async provideDocumentSemanticTokens(document) {
+                const tokens = await request('textDocument/semanticTokens/full', { textDocument: { uri: document.uri.toString() } });
+                const data = (tokens && tokens.data) || [];
+                log('semanticTokens ' + path.basename(document.uri.fsPath) + ' -> ' + (data.length / 5) + ' tokens');
+                return new vscode.SemanticTokens(new Uint32Array(data));
+            }
+        }, legend));
+    }
+
+    const toRange = range => new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
+
+    if (result.capabilities.documentFormattingProvider) {
+        context.subscriptions.push(vscode.languages.registerDocumentFormattingEditProvider(SELECTOR, {
+            async provideDocumentFormattingEdits(document) {
+                const edits = await request('textDocument/formatting', {
+                    textDocument: { uri: document.uri.toString() },
+                    options: { tabSize: 4, insertSpaces: true }
+                });
+                log('formatting ' + path.basename(document.uri.fsPath) + ' -> ' + (edits || []).length + ' edits');
+                return (edits || []).map(edit => vscode.TextEdit.replace(toRange(edit.range), edit.newText));
+            }
+        }));
+    }
+
+    const completionOptions = result.capabilities.completionProvider;
+    if (completionOptions) {
+        context.subscriptions.push(vscode.languages.registerCompletionItemProvider(SELECTOR, {
+            async provideCompletionItems(document, position) {
+                const list = await request('textDocument/completion', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character }
+                });
+                const items = (list && list.items) || [];
+                log('completion ' + path.basename(document.uri.fsPath) + ' ' + position.line + ':' + position.character
+                    + ' -> ' + items.length + ' items: ' + items.slice(0, 8).map(item => item.label).join(', '));
+                await icons.resolve(items.map(item => item.consuloIcon), request);
+                return items.map(item => {
+                    const completion = new vscode.CompletionItem(item.label, item.kind ? item.kind - 1 : undefined);
+                    completion.detail = item.detail;
+                    completion.documentation = item.documentation;
+                    completion.sortText = item.sortText;
+                    completion.filterText = item.filterText;
+                    if (item.textEdit) {
+                        completion.range = toRange(item.textEdit.range);
+                        completion.insertText = item.insertTextFormat === 2
+                            ? new vscode.SnippetString(item.textEdit.newText)
+                            : item.textEdit.newText;
+                    }
+                    return completion;
+                });
+            }
+        }, ...(completionOptions.triggerCharacters || [])));
+    }
+
+    if (result.capabilities.documentHighlightProvider) {
+        context.subscriptions.push(vscode.languages.registerDocumentHighlightProvider(SELECTOR, {
+            async provideDocumentHighlights(document, position) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const highlights = await request('textDocument/documentHighlight', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character }
+                });
+                log('documentHighlight ' + document.uri.path.split('/').pop() + ':' + position.line + ':' + position.character
+                    + ' -> ' + (highlights || []).length);
+                return (highlights || []).map(highlight => new vscode.DocumentHighlight(
+                    toRange(highlight.range),
+                    highlight.kind === 3 ? vscode.DocumentHighlightKind.Write : vscode.DocumentHighlightKind.Read
+                ));
+            }
+        }));
+    }
+
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+    const pendingChanges = [];
+    let changesTimer;
+    const fileChanged = (uri, type) => {
+        if (uri.scheme !== 'file' || uri.path.endsWith('.consulo-vscode.log') || uri.path.includes('/.git/')) {
+            return;
+        }
+        pendingChanges.push({ uri: uri.toString(), type: type });
+        clearTimeout(changesTimer);
+        changesTimer = setTimeout(() => {
+            notify('workspace/didChangeWatchedFiles', { changes: pendingChanges.splice(0) });
+        }, 200);
+    };
+    watcher.onDidCreate(uri => fileChanged(uri, 1));
+    watcher.onDidChange(uri => fileChanged(uri, 2));
+    watcher.onDidDelete(uri => fileChanged(uri, 3));
+    context.subscriptions.push(watcher);
+
+    const toLocation = location => new vscode.Location(vscode.Uri.parse(location.uri), toRange(location.range));
+    const findReferences = async (uri, position, includeDeclaration) => {
+        const locations = await request('textDocument/references', {
+            textDocument: { uri: uri.toString() },
+            position: { line: position.line, character: position.character },
+            context: { includeDeclaration: includeDeclaration }
+        });
+        log('references ' + uri.path.split('/').pop() + ':' + position.line + ':' + position.character + ' -> ' + (locations || []).length);
+        return (locations || []).map(toLocation);
+    };
+
+    const navigation = [
+        ['definitionProvider', 'textDocument/definition', 'registerDefinitionProvider', 'provideDefinition'],
+        ['typeDefinitionProvider', 'textDocument/typeDefinition', 'registerTypeDefinitionProvider', 'provideTypeDefinition'],
+        ['implementationProvider', 'textDocument/implementation', 'registerImplementationProvider', 'provideImplementation']
+    ];
+    for (const [capability, method, register, provide] of navigation) {
+        if (!result.capabilities[capability]) {
+            continue;
+        }
+        context.subscriptions.push(vscode.languages[register](SELECTOR, {
+            async [provide](document, position) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const locations = await request(method, {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character }
+                });
+                log(method + ' ' + document.uri.path.split('/').pop() + ':' + position.line + ':' + position.character
+                    + ' -> ' + (locations || []).map(location => location.uri.split('?')[0].split('/').pop() + ':' + location.range.start.line).join(', '));
+                return (locations || []).map(toLocation);
+            }
+        }));
+    }
+
+    // files which are not on disk as such, a class of a library for one: Consulo gives their text
+    context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('consulo-vfs', {
+        async provideTextDocumentContent(uri) {
+            return await request('consulo/fileContent', { uri: uri.toString() }) || '';
+        }
+    }));
+
+    context.subscriptions.push(vscode.commands.registerCommand('consulo.openDocumentationLink', async (uriText, position, link) => {
+        const locations = await request('consulo/documentationLink', { textDocument: { uri: uriText }, position: position, link: link });
+        log('documentationLink ' + link + ' -> ' + (locations || []).map(location => location.uri.split('?')[0].split('/').pop()).join(', '));
+        if (!locations || locations.length === 0) {
+            vscode.window.setStatusBarMessage('Consulo: nothing found for ' + link, 3000);
+            return;
+        }
+        const location = toLocation(locations[0]);
+        await vscode.window.showTextDocument(location.uri, { selection: location.range });
+    }));
+
+    const signatureOptions = result.capabilities.signatureHelpProvider;
+    if (signatureOptions) {
+        context.subscriptions.push(vscode.languages.registerSignatureHelpProvider(SELECTOR, {
+            async provideSignatureHelp(document, position) {
+                if (!isOurs(document)) {
+                    return undefined;
+                }
+                const help = await request('textDocument/signatureHelp', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character }
+                });
+                log('signatureHelp ' + document.uri.path.split('/').pop() + ':' + position.line + ':' + position.character + ' -> '
+                    + (help ? help.signatures.length + ' signatures, active ' + help.activeSignature + '/' + help.activeParameter : 'none'));
+                if (!help || help.signatures.length === 0) {
+                    return undefined;
+                }
+                const result = new vscode.SignatureHelp();
+                result.signatures = help.signatures.map(signature => {
+                    const information = new vscode.SignatureInformation(signature.label);
+                    information.parameters = signature.parameters.map(parameter => new vscode.ParameterInformation(parameter.label));
+                    if (typeof signature.activeParameter === 'number') {
+                        information.activeParameter = signature.activeParameter;
+                    }
+                    return information;
+                });
+                result.activeSignature = help.activeSignature;
+                result.activeParameter = typeof help.activeParameter === 'number' ? help.activeParameter : 0;
+                return result;
+            }
+        }, {
+            triggerCharacters: signatureOptions.triggerCharacters || [],
+            retriggerCharacters: signatureOptions.retriggerCharacters || []
+        }));
+    }
+
+    if (result.capabilities.hoverProvider) {
+        context.subscriptions.push(vscode.languages.registerHoverProvider(SELECTOR, {
+            async provideHover(document, position) {
+                if (!isOurs(document)) {
+                    return undefined;
+                }
+                const hover = await request('textDocument/hover', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character }
+                });
+                if (!hover || !hover.contents || !hover.contents.value) {
+                    return undefined;
+                }
+                // the documentation of Consulo is HTML, which Markdown shows as it is
+                // a link to another element becomes a command, which asks Consulo where the link leads to
+                const origin = [document.uri.toString(), { line: position.line, character: position.character }];
+                const html = htmlForMarkdown(hover.contents.value).replace(/href="(psi_element:\/\/[^"]*)"/g, (match, link) =>
+                    'href="command:consulo.openDocumentationLink?'
+                        + encodeURIComponent(JSON.stringify([...origin, link.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')]))
+                        + '"');
+                const content = new vscode.MarkdownString(html);
+                content.isTrusted = { enabledCommands: ['consulo.openDocumentationLink'] };
+                content.supportHtml = true;
+                return new vscode.Hover(content, hover.range ? toRange(hover.range) : undefined);
+            }
+        }));
+    }
+
+    if (result.capabilities.codeActionProvider) {
+        // an action carries no edit: Consulo makes the change when it is chosen, and pushes it as workspace/applyEdit
+        context.subscriptions.push(vscode.languages.registerCodeActionsProvider(SELECTOR, {
+            async provideCodeActions(document, range) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const items = await request('textDocument/codeAction', {
+                    textDocument: { uri: document.uri.toString() },
+                    range: {
+                        start: { line: range.start.line, character: range.start.character },
+                        end: { line: range.end.line, character: range.end.character }
+                    }
+                });
+                return (items || []).map(item => {
+                    const kind = item.kind === 'quickfix' ? vscode.CodeActionKind.QuickFix : vscode.CodeActionKind.Refactor;
+                    const action = new vscode.CodeAction(item.title, kind);
+                    action.lsp = item;
+                    return action;
+                });
+            },
+            async resolveCodeAction(action) {
+                let resolved;
+                try {
+                    resolved = await request('codeAction/resolve', action.lsp);
+                }
+                catch (error) {
+                    log('codeAction/resolve ' + action.title + ' failed: ' + error.message);
+                    throw error;
+                }
+                log('codeAction/resolve ' + action.title);
+                if (resolved && resolved.edit) {
+                    action.edit = toWorkspaceEdit(resolved.edit);
+                }
+                return action;
+            }
+        }, {
+            providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.Refactor]
+        }));
+    }
+
+    if (result.capabilities.referencesProvider) {
+        context.subscriptions.push(vscode.languages.registerReferenceProvider(SELECTOR, {
+            provideReferences(document, position, referenceContext) {
+                return isOurs(document) ? findReferences(document.uri, position, referenceContext.includeDeclaration) : [];
+            }
+        }));
+    }
+
+    context.subscriptions.push(vscode.commands.registerCommand('consulo.showReferences', async (uriText, position) => {
+        const uri = vscode.Uri.parse(uriText);
+        const start = new vscode.Position(position.line, position.character);
+        const locations = await findReferences(uri, start, false);
+        await vscode.commands.executeCommand('editor.action.showReferences', uri, start, locations);
+    }));
+
+    if (result.capabilities.codeLensProvider) {
+        context.subscriptions.push(vscode.languages.registerCodeLensProvider(SELECTOR, {
+            onDidChangeCodeLenses: codeLensesChanged.event,
+            async provideCodeLenses(document) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const lenses = await request('textDocument/codeLens', { textDocument: { uri: document.uri.toString() } });
+                log('codeLens ' + document.uri.path.split('/').pop() + ' -> ' + (lenses || []).length);
+                return (lenses || []).map(lens => new vscode.CodeLens(
+                    toRange(lens.range),
+                    { title: lens.command.title, command: lens.command.command || '', arguments: lens.command.arguments || [], tooltip: lens.command.tooltip || undefined }
+                ));
+            }
+        }));
+    }
+
+    if (result.capabilities.inlayHintProvider) {
+        context.subscriptions.push(vscode.languages.registerInlayHintsProvider(SELECTOR, {
+            onDidChangeInlayHints: inlayHintsChanged.event,
+            async provideInlayHints(document, range) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const hints = await request('textDocument/inlayHint', {
+                    textDocument: { uri: document.uri.toString() },
+                    range: {
+                        start: { line: range.start.line, character: range.start.character },
+                        end: { line: range.end.line, character: range.end.character }
+                    }
+                });
+                log('inlayHint ' + document.uri.path.split('/').pop() + ' -> ' + (hints || []).length);
+                return (hints || []).map(hint => {
+                    const result = new vscode.InlayHint(new vscode.Position(hint.position.line, hint.position.character), hint.label);
+                    result.paddingRight = hint.paddingRight;
+                    return result;
+                });
+            }
+        }));
+    }
+
+    context.subscriptions.push(vscode.languages.registerFoldingRangeProvider(SELECTOR, {
+        async provideFoldingRanges(document) {
+            const ranges = await request('textDocument/foldingRange', { textDocument: { uri: document.uri.toString() } });
+            log('foldingRange ' + path.basename(document.uri.fsPath) + ' -> ' + JSON.stringify(ranges));
+            return (ranges || []).map(range => new vscode.FoldingRange(range.startLine, range.endLine));
+        }
+    }));
+}
+
+/**
+ * Asks the server to leave and waits until it is gone; a server which does not leave is stopped after a while.
+ */
+async function shutdownServer() {
+    if (!connection) {
+        return;
+    }
+    const current = connection;
+    connection = undefined;
+
+    if (serverProcess) {
+        const child = serverProcess;
+        const timer = setTimeout(() => child.kill(), 5000);
+        child.once('exit', () => clearTimeout(timer));
+        connection = current;
+        try {
+            await Promise.race([request('shutdown', null), new Promise(resolve => setTimeout(resolve, 3000))]);
+            notify('exit', null);
+        }
+        catch (error) {
+            log('shutdown failed: ' + error.message);
+        }
+        connection = undefined;
+        current.end();
+        if (child.exitCode === null && child.signalCode === null) {
+            await new Promise(resolve => child.once('exit', resolve));
+        }
+        return;
+    }
+
+    current.end();
+}
+
+/**
+ * Starts the server again, for what changed in it to apply (installed or uninstalled plugins): the server is stopped, and
+ * the extension host restarts the extensions, this one with a new server.
+ */
+async function restartServer() {
+    if (!serverProcess) {
+        vscode.window.showInformationMessage('Consulo: restart the Consulo server to apply the plugin changes.');
+        return;
+    }
+    log('restarting the server');
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Consulo: restarting the server' },
+        () => shutdownServer());
+    await vscode.commands.executeCommand('workbench.action.restartExtensionHost');
+}
+
+async function deactivate() {
+    progress.dispose();
+    await shutdownServer();
+}
+
+module.exports = { activate, deactivate };

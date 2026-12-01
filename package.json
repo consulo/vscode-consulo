@@ -1,0 +1,184 @@
+{
+  "name": "consulo-lsp-server",
+  "displayName": "Consulo LSP Server",
+  "description": "Consulo as a language server: code insight, refactorings, build and run, plugins from the Consulo hub.",
+  "version": "0.0.1",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/consulo/vscode-consulo.git"
+  },
+  "publisher": "consulo",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Consulo",
+      "properties": {
+        "consulo.lsp.port": {
+          "type": "number",
+          "default": 47411,
+          "description": "With the socket transport: port of the running Consulo language server."
+        },
+        "consulo.lsp.transport": {
+          "type": "string",
+          "enum": [
+            "socket",
+            "stdio"
+          ],
+          "default": "stdio",
+          "enumDescriptions": [
+            "Connect to a Consulo language server which is already running, on consulo.lsp.port.",
+            "Start the Consulo language server and talk to it over its standard streams."
+          ],
+          "description": "How to reach the Consulo language server."
+        },
+        "consulo.server.home": {
+          "type": "string",
+          "default": "",
+          "description": "The platform directory of the Consulo language server (the one with \"boot\" in it). Empty means the build the extension manages."
+        },
+        "consulo.server.java": {
+          "type": "string",
+          "default": "",
+          "description": "With the stdio transport: the JDK 25 or newer the server runs on: its home directory or its java executable. Empty means the environment variable CONSULO_LSP_SERVER_JDK, then a JDK the extension downloaded, then JAVA_HOME, then java on the PATH; when none of them is JDK 25 or newer, the extension offers to download Eclipse Temurin."
+        },
+        "consulo.server.configPath": {
+          "type": "string",
+          "default": "",
+          "description": "With the stdio transport: the config directory of Consulo (its plugins are taken from there too). Empty means the storage of the extension."
+        },
+        "consulo.server.systemPath": {
+          "type": "string",
+          "default": "",
+          "description": "With the stdio transport: the system directory of Consulo (caches, indexes). Empty means the storage of the extension."
+        },
+        "consulo.server.vmOptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "-Xmx2g"
+          ],
+          "description": "With the stdio transport: options of the java process."
+        },
+        "consulo.languages.autoReload": {
+          "type": "boolean",
+          "default": false,
+          "description": "Reload the window without asking when the file types of the Consulo server change."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "css.validate": false,
+      "less.validate": false,
+      "scss.validate": false,
+      "editor.semanticHighlighting.enabled": true
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "consuloStructure",
+          "name": "Consulo Structure"
+        }
+      ],
+      "consulo": [
+        {
+          "type": "webview",
+          "id": "consuloPlugins",
+          "name": "Plugins"
+        }
+      ]
+    },
+    "taskDefinitions": [
+      {
+        "type": "consulo",
+        "properties": {
+          "module": {
+            "type": "boolean",
+            "description": "Build only the module of the active file."
+          },
+          "rebuild": {
+            "type": "boolean",
+            "description": "Rebuild the project from scratch."
+          }
+        }
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "consulo",
+          "title": "Consulo",
+          "icon": "resources/consulo.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "consulo.plugins.refresh",
+        "title": "Refresh Plugins",
+        "category": "Consulo",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "consulo.plugins.search",
+        "title": "Search Plugins",
+        "category": "Consulo",
+        "icon": "$(search)"
+      },
+      {
+        "command": "consulo.restartServer",
+        "title": "Restart Server",
+        "category": "Consulo",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "consulo.checkForUpdates",
+        "title": "Check for Updates",
+        "category": "Consulo"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "consulo.plugins.search",
+          "when": "view == consuloPlugins",
+          "group": "navigation@1"
+        },
+        {
+          "command": "consulo.plugins.refresh",
+          "when": "view == consuloPlugins",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "consulo.plugins.refresh",
+          "when": "consulo.pluginsAvailable"
+        },
+        {
+          "command": "consulo.plugins.search",
+          "when": "consulo.pluginsAvailable"
+        },
+        {
+          "command": "consulo.restartServer",
+          "when": "consulo.pluginsAvailable"
+        },
+        {
+          "command": "consulo.checkForUpdates",
+          "when": "consulo.pluginsAvailable"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "package": "python3 -I scripts/pack-vsix.py . ."
+  }
+}
