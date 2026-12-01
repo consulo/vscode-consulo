@@ -43,6 +43,22 @@
           "default": "",
           "description": "The platform directory of the Consulo language server (the one with \"boot\" in it). Empty means the build the extension manages."
         },
+        "consulo.server.repositoryUrl": {
+          "type": "string",
+          "default": "https://hub.consulo.io/api/repository",
+          "description": "The Consulo repository the language server and its plugins are downloaded from."
+        },
+        "consulo.server.channel": {
+          "type": "string",
+          "default": "release",
+          "enum": [
+            "release",
+            "beta",
+            "alpha",
+            "nightly"
+          ],
+          "description": "The channel the language server, its plugins and their updates come from."
+        },
         "consulo.server.java": {
           "type": "string",
           "default": "",
@@ -143,6 +159,11 @@
         "command": "consulo.checkForUpdates",
         "title": "Check for Updates",
         "category": "Consulo"
+      },
+      {
+        "command": "consulo.selectChannel",
+        "title": "Select Channel",
+        "category": "Consulo"
       }
     ],
     "menus": {
@@ -173,6 +194,10 @@
         },
         {
           "command": "consulo.checkForUpdates",
+          "when": "consulo.pluginsAvailable"
+        },
+        {
+          "command": "consulo.selectChannel",
           "when": "consulo.pluginsAvailable"
         }
       ]

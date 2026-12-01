@@ -6,6 +6,13 @@ const REFRESH_COMMAND = 'consulo.plugins.refresh';
 const SEARCH_COMMAND = 'consulo.plugins.search';
 const RESTART_COMMAND = 'consulo.restartServer';
 const CHECK_UPDATES_COMMAND = 'consulo.checkForUpdates';
+const SELECT_CHANNEL_COMMAND = 'consulo.selectChannel';
+const CHANNELS = [
+    { id: 'release', description: 'Stable builds' },
+    { id: 'beta', description: 'Builds being stabilized' },
+    { id: 'alpha', description: 'Early builds' },
+    { id: 'nightly', description: 'Every build' }
+];
 const LAST_CHECK_KEY = 'consulo.updates.lastCheck';
 const CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 
@@ -82,6 +89,9 @@ class PluginsView {
         else if (message.type === 'update') {
             this.updatePlugins([message.id]);
         }
+        else if (message.type === 'selectChannel') {
+            selectChannel();
+        }
         else if (message.type === 'updateAll') {
             this.updateAll();
         }
@@ -153,6 +163,7 @@ class PluginsView {
                 checkingUpdates: this.checkingUpdates,
                 updatingPlatform: this.updatingPlatform,
                 managedBuild: this.builds.isManaged(),
+                channel: vscode.workspace.getConfiguration('consulo').get('server.channel', 'release'),
                 busy: [...this.busy],
                 canInstall: this.canInstall,
                 canUninstall: this.canUninstall,
@@ -501,7 +512,9 @@ function listHtml(webview) {
 .footer { display: flex; align-items: center; gap: 6px; margin-top: 2px; min-width: 0; }
 .vendor { flex: 1; color: var(--vscode-descriptionForeground); font-size: 0.9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty { padding: 16px 12px; color: var(--vscode-descriptionForeground); }
-.updatesHeader { display: flex; gap: 6px; padding: 4px 12px 8px; }
+.updatesHeader { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 12px 8px; }
+.updatesHeader .channel { flex-basis: 100%; color: var(--vscode-descriptionForeground); }
+.updatesHeader a { color: var(--vscode-textLink-foreground); }
 mark { background: var(--vscode-editor-findMatchHighlightBackground); color: inherit; }
 </style></head>
 <body>
@@ -614,6 +627,7 @@ function render() {
 }
 function renderUpdates() {
   const header = '<div class="updatesHeader">'
+    + '<span class="channel">Channel: <b>' + escapeHtml(data.channel) + '</b> <a href="#" data-action="selectChannel">Change</a></span>'
     + '<button class="action secondary" data-action="checkUpdates"' + (data.checkingUpdates ? ' disabled>Checking…' : '>Check for Updates') + '</button>'
     + (data.updates && (data.updates.platform || data.updates.plugins.length > 0)
       ? '<button class="action" data-action="updateAll"' + (data.updatingPlatform || data.busy.length > 0 ? ' disabled' : '') + '>Update All</button>' : '')
@@ -799,6 +813,21 @@ document.addEventListener('click', event => {
 </body></html>`;
 }
 
+/**
+ * Picks the channel the server, its plugins and their updates come from; the setting tells the server.
+ */
+async function selectChannel() {
+    const configuration = vscode.workspace.getConfiguration('consulo');
+    const current = configuration.get('server.channel', 'release');
+    const picked = await vscode.window.showQuickPick(
+        CHANNELS.map(channel => ({ label: channel.id, description: channel.description, picked: channel.id === current, detail: channel.id === current ? 'Current' : undefined })),
+        { title: 'Consulo: Channel', placeHolder: 'The channel the server, its plugins and their updates come from' }
+    );
+    if (picked && picked.label !== current) {
+        await configuration.update('server.channel', picked.label, vscode.ConfigurationTarget.Global);
+    }
+}
+
 function register(context, request, log, restart, methods, builds) {
     const view = new PluginsView(context, request, log, restart, methods, builds);
     context.subscriptions.push(vscode.window.registerWebviewViewProvider(VIEW_ID, view));
@@ -806,6 +835,14 @@ function register(context, request, log, restart, methods, builds) {
     context.subscriptions.push(vscode.commands.registerCommand(SEARCH_COMMAND, () => view.focusSearch()));
     context.subscriptions.push(vscode.commands.registerCommand(RESTART_COMMAND, () => restart()));
     vscode.commands.executeCommand('setContext', 'consulo.pluginsAvailable', true);
+    context.subscriptions.push(vscode.commands.registerCommand(SELECT_CHANNEL_COMMAND, selectChannel));
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration('consulo.server.channel')) {
+            view.updates = undefined;
+            view.available = undefined;
+            view.changed();
+        }
+    }));
     context.subscriptions.push(vscode.commands.registerCommand(CHECK_UPDATES_COMMAND, async () => {
         view.showTab('updates');
         await view.checkUpdates(true, false);

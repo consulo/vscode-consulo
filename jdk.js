@@ -1,9 +1,8 @@
 const vscode = require('vscode');
 const childProcess = require('child_process');
-const crypto = require('crypto');
 const fs = require('fs');
-const https = require('https');
 const path = require('path');
+const download = require('./download');
 
 const REQUIRED_VERSION = 25;
 const ENVIRONMENT_VARIABLE = 'CONSULO_LSP_SERVER_JDK';
@@ -167,7 +166,7 @@ async function downloadJdk(context, log) {
         throw new Error('there is no Temurin JDK for ' + process.platform + '/' + process.arch);
     }
 
-    const assets = JSON.parse((await get(ADOPTIUM_ASSETS + '?os=' + os + '&architecture=' + architecture + '&image_type=jdk')).toString('utf8'));
+    const assets = JSON.parse(await download.getText(ADOPTIUM_ASSETS + '?os=' + os + '&architecture=' + architecture + '&image_type=jdk'));
     const binary = assets && assets[0] && assets[0].binary;
     const archive = binary && binary.package;
     if (!archive || !archive.link || !archive.checksum) {
@@ -181,137 +180,24 @@ async function downloadJdk(context, log) {
     const file = path.join(root, archive.name);
     fs.mkdirSync(root, { recursive: true });
 
-    await vscode.window.withProgress({
-        location: vscode.ProgressLocation.Notification,
-        title: 'Consulo: downloading ' + release,
-        cancellable: true
-    }, async (progress, token) => {
-        let reported = 0;
-        await download(archive.link, file, archive.size, token, received => {
-            const percent = archive.size ? Math.floor(received * 100 / archive.size) : 0;
-            if (percent > reported) {
-                progress.report({ increment: percent - reported, message: Math.floor(received / 1048576) + ' MB' });
-                reported = percent;
-            }
-        });
-
-        progress.report({ message: 'checking' });
-        const checksum = await sha256(file);
-        if (checksum !== archive.checksum.toLowerCase()) {
-            fs.rmSync(file, { force: true });
+    await download.downloadWithProgress('Consulo: downloading ' + release, archive.link, file, archive.size);
+    try {
+        if (await download.sha256(file) !== archive.checksum.toLowerCase()) {
             throw new Error('the checksum of ' + archive.name + ' does not match');
         }
-
-        progress.report({ message: 'unpacking' });
         fs.rmSync(target, { recursive: true, force: true });
-        fs.mkdirSync(target, { recursive: true });
-        await unpack(file, target);
+        await download.unpack(file, target);
+    }
+    finally {
         fs.rmSync(file, { force: true });
-    });
+    }
 
-    const home = findJdkHome(target, 4);
+    const home = download.findDirectory(target, 4, directory => fs.existsSync(path.join(directory, 'bin', JAVA_BINARY)));
     if (!home) {
         throw new Error('the downloaded archive has no JDK in it');
     }
     log('the JDK is unpacked into ' + home);
     return home;
-}
-
-function findJdkHome(directory, depth) {
-    if (fs.existsSync(path.join(directory, 'bin', JAVA_BINARY))) {
-        return directory;
-    }
-    if (depth === 0) {
-        return undefined;
-    }
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (entry.isDirectory()) {
-            const home = findJdkHome(path.join(directory, entry.name), depth - 1);
-            if (home) {
-                return home;
-            }
-        }
-    }
-    return undefined;
-}
-
-/**
- * The archive is a .tar.gz, or a .zip on Windows: both are unpacked by the tar of the system (bsdtar on Windows 10 and later
- * reads ZIP too).
- */
-function unpack(file, directory) {
-    return new Promise((resolve, reject) => {
-        const args = file.endsWith('.zip') ? ['-xf', file, '-C', directory] : ['-xzf', file, '-C', directory];
-        const child = childProcess.spawn('tar', args, { stdio: ['ignore', 'ignore', 'pipe'] });
-        let errors = '';
-        child.stderr.on('data', data => errors += data.toString());
-        child.on('error', reject);
-        child.on('close', code => code === 0 ? resolve() : reject(new Error('tar failed: ' + errors.trim())));
-    });
-}
-
-function sha256(file) {
-    return new Promise((resolve, reject) => {
-        const hash = crypto.createHash('sha256');
-        fs.createReadStream(file).on('data', data => hash.update(data)).on('error', reject).on('end', () => resolve(hash.digest('hex')));
-    });
-}
-
-function request(url, redirects) {
-    return new Promise((resolve, reject) => {
-        https.get(url, { headers: { 'User-Agent': 'consulo-vscode' } }, response => {
-            if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-                response.resume();
-                if (redirects > 5) {
-                    reject(new Error('too many redirects'));
-                    return;
-                }
-                resolve(request(new URL(response.headers.location, url).toString(), redirects + 1));
-                return;
-            }
-            if (response.statusCode !== 200) {
-                response.resume();
-                reject(new Error('HTTP ' + response.statusCode + ' from ' + new URL(url).host));
-                return;
-            }
-            resolve(response);
-        }).on('error', reject);
-    });
-}
-
-async function get(url) {
-    const response = await request(url, 0);
-    const chunks = [];
-    for await (const chunk of response) {
-        chunks.push(chunk);
-    }
-    return Buffer.concat(chunks);
-}
-
-async function download(url, file, size, token, onProgress) {
-    const response = await request(url, 0);
-    await new Promise((resolve, reject) => {
-        const output = fs.createWriteStream(file);
-        let received = 0;
-        const cancel = token.onCancellationRequested(() => {
-            response.destroy(new Error('canceled'));
-        });
-        response.on('data', chunk => {
-            received += chunk.length;
-            onProgress(received);
-        });
-        response.on('error', error => {
-            output.destroy();
-            fs.rmSync(file, { force: true });
-            cancel.dispose();
-            reject(error);
-        });
-        output.on('finish', () => {
-            cancel.dispose();
-            resolve();
-        });
-        response.pipe(output);
-    });
 }
 
 module.exports = { resolveJava, probeJava, toJavaExecutable, REQUIRED_VERSION };

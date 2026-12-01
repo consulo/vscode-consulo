@@ -10,6 +10,7 @@ const progress = require('./progress');
 const run = require('./run');
 const plugins = require('./plugins');
 const jdk = require('./jdk');
+const server = require('./server');
 
 let connection;
 let serverProcess;
@@ -228,59 +229,16 @@ function didOpen(document) {
     log('didOpen ' + (document.uri.scheme === 'file' ? document.uri.fsPath : document.uri.toString()));
 }
 
-const MANAGED_HOME_KEY = 'consulo.server.managedHome';
-const PREVIOUS_HOME_KEY = 'consulo.server.previousHome';
-
-/**
- * The builds of the server the extension downloaded live in its storage: they are switched to by an update, and the
- * build updated from is removed once the server starts from the new one.
- */
-function serverBuilds(context) {
-    const configuration = vscode.workspace.getConfiguration('consulo');
-    return {
-        /**
-         * @return whether the extension picks the build of the server, which it does unless "consulo.server.home" is set
-         */
-        isManaged: () => configuration.get('lsp.transport', 'stdio') === 'stdio' && !configuration.get('server.home', ''),
-        directoryFor: version => path.join(context.globalStorageUri.fsPath, 'builds', String(version).replace(/[^\w.-]/g, '_')),
-        switchTo: async home => {
-            const current = context.globalState.get(MANAGED_HOME_KEY, '');
-            if (current && current !== home) {
-                await context.globalState.update(PREVIOUS_HOME_KEY, current);
-            }
-            await context.globalState.update(MANAGED_HOME_KEY, home);
-        }
-    };
-}
-
-function removePreviousBuild(context, home) {
-    const previous = context.globalState.get(PREVIOUS_HOME_KEY, '');
-    const builds = path.join(context.globalStorageUri.fsPath, 'builds');
-    if (!previous || previous === home || !previous.startsWith(builds + path.sep)) {
-        return;
-    }
-    const build = path.join(builds, path.relative(builds, previous).split(path.sep)[0]);
-    try {
-        fs.rmSync(build, { recursive: true, force: true });
-        log('removed the previous build ' + build);
-    }
-    catch (error) {
-        log('the previous build was not removed: ' + error.message);
-    }
-    context.globalState.update(PREVIOUS_HOME_KEY, undefined);
-}
-
 /**
  * Starts the server as a child process which talks over its standard streams; what it prints to its error stream
  * goes to the output channel.
  */
 async function startServer(context, configuration) {
-    const home = configuration.get('server.home', '') || context.globalState.get(MANAGED_HOME_KEY, '');
-    if (!home || !fs.existsSync(path.join(home, 'boot'))) {
-        vscode.window.showErrorMessage('Consulo: set "consulo.server.home" to the platform directory of Consulo (the one with "boot" in it).');
+    const home = await server.resolveServerHome(context, configuration, log);
+    if (!home) {
+        log('no Consulo language server to start');
         return false;
     }
-    removePreviousBuild(context, home);
 
     const storage = context.globalStorageUri.fsPath;
     const configPath = configuration.get('server.configPath', '') || path.join(storage, 'config');
@@ -371,8 +329,19 @@ async function activate(context) {
     if (methods.has('consulo/runFromContext')) {
         run.registerRun(context, request, notify, log);
     }
+    if (methods.has('consulo/updates/setChannel')) {
+        const setChannel = () => request('consulo/updates/setChannel', { channel: vscode.workspace.getConfiguration('consulo').get('server.channel', 'release') })
+            .catch(error => log('channel: ' + error.message));
+        await setChannel();
+        context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(async event => {
+            if (event.affectsConfiguration('consulo.server.channel') && await setChannel()) {
+                await vscode.commands.executeCommand('consulo.plugins.refresh');
+                vscode.commands.executeCommand('consulo.checkForUpdates');
+            }
+        }));
+    }
     if (methods.has('consulo/plugins/list')) {
-        plugins.register(context, request, log, restartServer, methods, serverBuilds(context));
+        plugins.register(context, request, log, restartServer, methods, server.serverBuilds(context));
     }
 
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
