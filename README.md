@@ -14,6 +14,9 @@ code --install-extension consulo-lsp-server-<version>.vsix
 
 (`codium --install-extension …` for VSCodium, or *Extensions: Install from VSIX…* in the command palette.)
 
+On the first start the extension tells what it takes over - Consulo works on every file of the workspace, next to the
+other extensions - and offers to limit it to some languages.
+
 The extension starts the Consulo language server itself. On the first start it asks to download the newest build of
 the server from the Consulo hub into its storage (or to choose a server you have).
 
@@ -52,9 +55,11 @@ When none is, it asks to download Eclipse Temurin JDK 25 from adoptium.net, or t
 | `consulo.server.repositoryUrl` | the Consulo repository they are downloaded from (default `https://hub.consulo.io/api/repository`) |
 | `consulo.server.vmOptions` | options of the server's java process (default `-Xmx2g`) |
 | `consulo.server.configPath`, `consulo.server.systemPath` | where the server keeps settings, plugins, caches; empty means the storage of the extension |
+| `consulo.languages.enabled` | the languages Consulo works on, as language ids (`consulo-rust`, …); empty means every file. *Consulo: Choose Languages* picks them |
 | `consulo.languages.autoReload` | reload the window without asking when the file types of the server change |
 
-Commands: *Consulo: Restart Server*, *Consulo: Check for Updates*, *Consulo: Search Plugins*.
+Commands: *Consulo: Restart Server*, *Consulo: Check for Updates*, *Consulo: Select Channel*, *Consulo: Search Plugins*,
+*Consulo: Choose Languages*.
 
 ## Build
 

@@ -12,6 +12,7 @@ const plugins = require('./plugins');
 const jdk = require('./jdk');
 const server = require('./server');
 const debug = require('./debug');
+const scope = require('./scope');
 
 let connection;
 let debugBridge;
@@ -208,8 +209,9 @@ async function onServerRequest(message) {
     write({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found: ' + message.method } });
 }
 
-// files on disk, and files Consulo serves itself: classes and sources inside the archives of libraries
-const SELECTOR = [{ scheme: 'file' }, { scheme: 'consulo-vfs' }];
+// the documents Consulo works on: files on disk, and files Consulo serves itself, of the languages it is limited to
+let enabledLanguages = [];
+let SELECTOR = scope.selector(enabledLanguages);
 
 /**
  * HTML goes into Markdown as it is, with one catch: a blank line ends an HTML block, and an indented line after it
@@ -224,7 +226,7 @@ function htmlForMarkdown(html) {
 }
 
 function isOurs(document) {
-    return document.uri.scheme === 'file' || document.uri.scheme === 'consulo-vfs';
+    return scope.covers(enabledLanguages, document);
 }
 
 function didOpen(document) {
@@ -298,6 +300,12 @@ async function activate(context) {
     // the log stays out of the workspace, where Consulo would index it as a file of the project
     fs.mkdirSync(context.logUri.fsPath, { recursive: true });
     logFile = path.join(context.logUri.fsPath, 'consulo-vscode.log');
+
+    await scope.informOnce(context);
+    scope.register(context);
+    enabledLanguages = scope.enabledLanguages();
+    SELECTOR = scope.selector(enabledLanguages);
+    log('working on ' + (enabledLanguages.length === 0 ? 'every file' : enabledLanguages.join(', ')));
 
     const configuration = vscode.workspace.getConfiguration('consulo');
     if (configuration.get('lsp.transport', 'stdio') === 'stdio') {

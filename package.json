@@ -88,6 +88,14 @@
           "type": "boolean",
           "default": false,
           "description": "Reload the window without asking when the file types of the Consulo server change."
+        },
+        "consulo.languages.enabled": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "The languages Consulo works on, as language ids of the editor (`rust`, `java`, \u2026). Empty means every file of the workspace. Reload the window after changing it."
         }
       }
     },
@@ -163,6 +171,11 @@
       {
         "command": "consulo.selectChannel",
         "title": "Select Channel",
+        "category": "Consulo"
+      },
+      {
+        "command": "consulo.chooseLanguages",
+        "title": "Choose Languages",
         "category": "Consulo"
       }
     ],
