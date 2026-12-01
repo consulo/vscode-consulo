@@ -1,0 +1,111 @@
+const vscode = require('vscode');
+
+const TYPE = 'consulo';
+
+/**
+ * The debug adapter of a debug session: the requests of the Debug Adapter Protocol go to the Consulo server over the
+ * language server connection, the events come back from it.
+ */
+class ConsuloDebugAdapter {
+    constructor(session, request, log, onDispose) {
+        this.session = session;
+        this.request = request;
+        this.log = log;
+        this.onDispose = onDispose;
+        this.emitter = new vscode.EventEmitter();
+        this.onDidSendMessage = this.emitter.event;
+        this.seq = 1;
+    }
+
+    handleMessage(message) {
+        if (message.type !== 'request') {
+            return;
+        }
+        this.request('consulo/dap', { session: this.session.id, command: message.command, arguments: message.arguments || {} })
+            .then(body => {
+                this.send({ type: 'response', request_seq: message.seq, command: message.command, success: true, body: body || {} });
+                // the client asks for the breakpoints when it is told the adapter is ready for them, which is once the
+                // server knows the project it launches in
+                if (message.command === 'launch') {
+                    this.event('initialized', {});
+                }
+            })
+            .catch(error => {
+                this.log('dap ' + message.command + ' failed: ' + error.message);
+                this.send({ type: 'response', request_seq: message.seq, command: message.command, success: false, message: error.message });
+            });
+    }
+
+    event(event, body) {
+        this.send({ type: 'event', event, body });
+    }
+
+    send(message) {
+        message.seq = this.seq++;
+        this.emitter.fire(message);
+    }
+
+    dispose() {
+        this.onDispose();
+        this.emitter.dispose();
+    }
+}
+
+function register(context, request, log) {
+    const adapters = new Map();
+
+    context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory(TYPE, {
+        createDebugAdapterDescriptor(session) {
+            const adapter = new ConsuloDebugAdapter(session, request, log, () => adapters.delete(session.id));
+            adapters.set(session.id, adapter);
+            return new vscode.DebugAdapterInlineImplementation(adapter);
+        }
+    }));
+
+    context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider(TYPE, {
+        resolveDebugConfiguration(folder, configuration) {
+            // F5 without a launch.json: debug what the run marker at the caret runs
+            if (!configuration.type && !configuration.request) {
+                const editor = vscode.window.activeTextEditor;
+                if (!editor) {
+                    return undefined;
+                }
+                return {
+                    type: TYPE,
+                    request: 'launch',
+                    name: 'Debug',
+                    uri: editor.document.uri.toString(),
+                    line: editor.selection.active.line,
+                    character: editor.selection.active.character
+                };
+            }
+            return configuration;
+        }
+    }));
+
+    context.subscriptions.push(vscode.commands.registerCommand('consulo.debug', (uri, position, name) => {
+        const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(uri));
+        return vscode.debug.startDebugging(folder, {
+            type: TYPE,
+            request: 'launch',
+            name: name ? 'Debug ' + name : 'Debug',
+            uri,
+            line: position.line,
+            character: position.character
+        });
+    }));
+
+    return {
+        /**
+         * An event of the Debug Adapter Protocol the server sent for one of the sessions.
+         */
+        event(params) {
+            const adapter = adapters.get(params.session);
+            if (adapter) {
+                adapter.event(params.event, params.body || {});
+            }
+        }
+    };
+}
+
+module.exports = { register };

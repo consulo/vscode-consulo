@@ -201,7 +201,47 @@
           "when": "consulo.pluginsAvailable"
         }
       ]
-    }
+    },
+    "debuggers": [
+      {
+        "type": "consulo",
+        "label": "Consulo",
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "configuration": {
+                "type": "string",
+                "description": "The name of a run configuration of the project to debug."
+              },
+              "uri": {
+                "type": "string",
+                "description": "With line and character: debug what the run marker at that place runs."
+              },
+              "line": {
+                "type": "number",
+                "description": "The line of the run marker, from 0."
+              },
+              "character": {
+                "type": "number",
+                "description": "The character of the run marker, from 0."
+              }
+            }
+          }
+        },
+        "configurationSnippets": [
+          {
+            "label": "Consulo: Debug a run configuration",
+            "description": "Debug a run configuration of the Consulo project",
+            "body": {
+              "type": "consulo",
+              "request": "launch",
+              "name": "Debug ${1:name}",
+              "configuration": "${1:name}"
+            }
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
     "package": "python3 -I scripts/pack-vsix.py . ."

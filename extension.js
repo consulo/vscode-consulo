@@ -11,8 +11,10 @@ const run = require('./run');
 const plugins = require('./plugins');
 const jdk = require('./jdk');
 const server = require('./server');
+const debug = require('./debug');
 
 let connection;
+let debugBridge;
 let serverProcess;
 let buffer = Buffer.alloc(0);
 let nextId = 1;
@@ -93,6 +95,12 @@ const inlayHintsChanged = new vscode.EventEmitter();
 const codeLensesChanged = new vscode.EventEmitter();
 
 function onServerNotification(message) {
+    if (message.method === 'consulo/dap/event') {
+        if (debugBridge) {
+            debugBridge.event(message.params);
+        }
+        return;
+    }
     if (message.method === 'consulo/run/started') {
         run.started(message.params, notify);
         return;
@@ -325,6 +333,9 @@ async function activate(context) {
     const methods = new Set((experimental.consulo && experimental.consulo.methods) || []);
     if (methods.has('consulo/build')) {
         run.registerBuild(context, request, log);
+    }
+    if (methods.has('consulo/dap')) {
+        debugBridge = debug.register(context, request, log);
     }
     if (methods.has('consulo/runFromContext')) {
         run.registerRun(context, request, notify, log);
