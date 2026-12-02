@@ -144,6 +144,15 @@
         }
       ]
     },
+    "icons": {
+      "consulo-logo": {
+        "description": "Consulo",
+        "default": {
+          "fontPath": "./resources/consulo-logo.ttf",
+          "fontCharacter": "\\E000"
+        }
+      }
+    },
     "commands": [
       {
         "command": "consulo.plugins.refresh",
@@ -177,6 +186,12 @@
         "command": "consulo.chooseLanguages",
         "title": "Choose Languages",
         "category": "Consulo"
+      },
+      {
+        "command": "consulo.reloadProjects",
+        "title": "Reload Projects",
+        "category": "Consulo",
+        "icon": "$(sync)"
       }
     ],
     "menus": {
@@ -212,6 +227,10 @@
         {
           "command": "consulo.selectChannel",
           "when": "consulo.pluginsAvailable"
+        },
+        {
+          "command": "consulo.reloadProjects",
+          "when": "consulo.reloadAvailable"
         }
       ]
     },

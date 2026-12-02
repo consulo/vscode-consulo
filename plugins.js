@@ -379,7 +379,7 @@ class PluginsView {
         this.updatingPlatform = true;
         this.changed();
         try {
-            const directory = this.builds.directoryFor(platform.version);
+            const directory = this.builds.stagingDirectory();
             const result = await vscode.window.withProgress(
                 { location: vscode.ProgressLocation.Notification, title: 'Consulo: downloading ' + platform.name + ' ' + platform.version },
                 () => this.request('consulo/updates/downloadPlatform', { version: platform.version, directory })
@@ -388,8 +388,9 @@ class PluginsView {
             if (ids.length > 0) {
                 await this.updatePlugins(ids, platform.version);
             }
-            await this.builds.switchTo(result.home);
-            this.log('switched to the build ' + result.version + ' in ' + result.home);
+            const home = this.builds.adopt(directory, result.home);
+            await this.builds.switchTo(home);
+            this.log('switched to the build ' + result.version + ' in ' + home);
             this.updates.platform = undefined;
             this.restartRequired = true;
             this.changed();

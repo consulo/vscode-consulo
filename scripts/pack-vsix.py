@@ -19,7 +19,7 @@ content_types = ('<?xml version="1.0" encoding="utf-8"?>'
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
     + ''.join('<Default Extension=".%s" ContentType="%s"/>' % (e, t) for e, t in [
         ('json', 'application/json'), ('js', 'application/javascript'), ('md', 'text/markdown'),
-        ('svg', 'image/svg+xml'), ('png', 'image/png'), ('vsixmanifest', 'text/xml'), ('txt', 'text/plain')])
+        ('svg', 'image/svg+xml'), ('png', 'image/png'), ('ttf', 'font/ttf'), ('vsixmanifest', 'text/xml'), ('txt', 'text/plain')])
     + '</Types>')
 
 manifest = '''<?xml version="1.0" encoding="utf-8"?>

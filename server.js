@@ -13,8 +13,9 @@ function isHome(directory) {
 }
 
 /**
- * The builds of the server the extension downloaded live in its storage: they are switched to by an update, and the
- * build updated from is removed once the server starts from the new one.
+ * The builds of the server the extension downloaded live in its storage with the layout of their archive,
+ * "Consulo/platform/build<number>", side by side: they are switched to by an update, and the build updated from is
+ * removed once the server starts from the new one.
  */
 function serverBuilds(context) {
     const configuration = vscode.workspace.getConfiguration('consulo');
@@ -23,7 +24,28 @@ function serverBuilds(context) {
          * @return whether the extension picks the build of the server, which it does unless "consulo.server.home" is set
          */
         isManaged: () => configuration.get('lsp.transport', 'stdio') === 'stdio' && !configuration.get('server.home', ''),
-        directoryFor: version => path.join(context.globalStorageUri.fsPath, 'builds', String(version).replace(/[^\w.-]/g, '_')),
+        /**
+         * @return an empty directory to unpack a build into, before it is moved into place with {@code adopt}
+         */
+        stagingDirectory: () => path.join(context.globalStorageUri.fsPath, 'builds', '.unpack-' + Date.now()),
+        /**
+         * Moves the home of a build unpacked into a staging directory to the same place under the builds, and removes
+         * the staging directory.
+         *
+         * @return the home of the build
+         */
+        adopt: (staging, unpacked) => {
+            const home = path.join(context.globalStorageUri.fsPath, 'builds', path.relative(staging, unpacked));
+            try {
+                fs.rmSync(home, { recursive: true, force: true });
+                fs.mkdirSync(path.dirname(home), { recursive: true });
+                fs.renameSync(unpacked, home);
+            }
+            finally {
+                fs.rmSync(staging, { recursive: true, force: true });
+            }
+            return home;
+        },
         switchTo: async home => {
             const current = context.globalState.get(MANAGED_HOME_KEY, '');
             if (current && current !== home) {
@@ -40,10 +62,9 @@ function removePreviousBuild(context, home, log) {
     if (!previous || previous === home || !previous.startsWith(builds + path.sep)) {
         return;
     }
-    const build = path.join(builds, path.relative(builds, previous).split(path.sep)[0]);
     try {
-        fs.rmSync(build, { recursive: true, force: true });
-        log('removed the previous build ' + build);
+        fs.rmSync(previous, { recursive: true, force: true });
+        log('removed the previous build ' + previous);
     }
     catch (error) {
         log('the previous build was not removed: ' + error.message);
@@ -124,7 +145,7 @@ async function resolveServerHome(context, configuration, log) {
 
 /**
  * Downloads the newest build of the server from the repository and unpacks it into the storage of the extension. The
- * repository redirects to the archive, whose name carries the build number.
+ * archive carries the build in its layout, "Consulo/platform/build<number>", which names the directory it is kept in.
  *
  * @return the home of the server
  */
@@ -140,33 +161,28 @@ async function downloadServer(context, repository, channel, log) {
         }
         throw error;
     }
-
-    const name = decodeURIComponent(path.basename(new URL(response.url).pathname)) || DISTRIBUTION_ID + '.tar.gz';
-    const buildMatch = /_(\d+)\.(tar\.gz|tgz|zip)$/.exec(name);
-    const build = buildMatch ? buildMatch[1] : 'latest-' + Date.now();
-    log('downloading the server ' + name + ' from ' + response.url);
+    log('downloading the server from ' + response.url);
 
     const builds = serverBuilds(context);
-    const root = path.join(context.globalStorageUri.fsPath, 'builds');
-    const file = path.join(root, name);
-    const target = builds.directoryFor(build);
-    fs.mkdirSync(root, { recursive: true });
+    const staging = builds.stagingDirectory();
+    const file = staging + '.archive';
+    fs.mkdirSync(path.dirname(staging), { recursive: true });
 
-    await download.downloadWithProgress('Consulo: downloading the language server' + (buildMatch ? ' #' + build : ''), response, file);
     try {
-        fs.rmSync(target, { recursive: true, force: true });
-        await download.unpack(file, target);
+        await download.downloadWithProgress('Consulo: downloading the language server', response, file);
+        await download.unpack(file, staging);
+        const unpacked = download.findDirectory(staging, 5, isHome);
+        if (!unpacked) {
+            throw new Error('the downloaded archive has no language server in it');
+        }
+        const home = builds.adopt(staging, unpacked);
+        log('the server ' + path.basename(home) + ' is unpacked into ' + home);
+        return home;
     }
     finally {
         fs.rmSync(file, { force: true });
+        fs.rmSync(staging, { recursive: true, force: true });
     }
-
-    const home = download.findDirectory(target, 5, isHome);
-    if (!home) {
-        throw new Error('the downloaded archive has no language server in it');
-    }
-    log('the server is unpacked into ' + home);
-    return home;
 }
 
 module.exports = { resolveServerHome, serverBuilds };

@@ -96,6 +96,16 @@ const inlayHintsChanged = new vscode.EventEmitter();
 const codeLensesChanged = new vscode.EventEmitter();
 
 function onServerNotification(message) {
+    if (message.method === 'window/showMessage') {
+        // a notification of Consulo: shown as one of the editor, without waiting for the user
+        const params = message.params || {};
+        const show = params.type === 1 ? vscode.window.showErrorMessage
+            : params.type === 2 ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+        if (params.type !== 4) {
+            show('Consulo: ' + params.message);
+        }
+        return;
+    }
     if (message.method === 'consulo/dap/event') {
         if (debugBridge) {
             debugBridge.event(message.params);
@@ -292,6 +302,21 @@ async function startServer(context, configuration) {
     return true;
 }
 
+/**
+ * Imports the builds of the open projects again (Maven, Gradle and the other build systems Consulo tracks), as the
+ * reload action of Consulo does.
+ */
+async function reloadProjects() {
+    try {
+        const count = await request('consulo/projects/reload', {});
+        vscode.window.setStatusBarMessage('$(sync~spin) Consulo: reloading ' + count + (count === 1 ? ' project' : ' projects'), 5000);
+    }
+    catch (error) {
+        log('reload: ' + error.message);
+        vscode.window.showErrorMessage('Consulo: the projects were not reloaded: ' + error.message);
+    }
+}
+
 async function activate(context) {
     channel = vscode.window.createOutputChannel('Consulo');
     diagnostics = vscode.languages.createDiagnosticCollection('consulo');
@@ -303,6 +328,7 @@ async function activate(context) {
 
     await scope.informOnce(context);
     scope.register(context);
+    context.subscriptions.push(vscode.commands.registerCommand('consulo.reloadProjects', reloadProjects));
     enabledLanguages = scope.enabledLanguages();
     SELECTOR = scope.selector(enabledLanguages);
     log('working on ' + (enabledLanguages.length === 0 ? 'every file' : enabledLanguages.join(', ')));
@@ -359,12 +385,13 @@ async function activate(context) {
             }
         }));
     }
+    vscode.commands.executeCommand('setContext', 'consulo.reloadAvailable', methods.has('consulo/projects/reload'));
     if (methods.has('consulo/plugins/list')) {
         plugins.register(context, request, log, restartServer, methods, server.serverBuilds(context));
     }
 
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
-    status.text = '$(' + languages.iconName('consulo.platform.base.PlatformIconGroup@icon16') + ') Consulo';
+    status.text = '$(consulo-logo) Consulo';
     status.tooltip = 'Connected to the Consulo language server';
     status.show();
     context.subscriptions.push(status);
