@@ -56,7 +56,8 @@ When none is, it asks to download Eclipse Temurin JDK 25 from adoptium.net, or t
 | `consulo.server.channel` | the channel the server, its plugins and their updates come from: `release` (default), `beta`, `alpha`, `nightly` |
 | `consulo.server.repositoryUrl` | the Consulo repository they are downloaded from (default `https://hub.consulo.io/api/repository`) |
 | `consulo.server.vmOptions` | options of the server's java process (default `-Xmx2g`) |
-| `consulo.server.configPath`, `consulo.server.systemPath` | where the server keeps settings, plugins, caches; empty means the storage of the extension |
+| `consulo.server.configPath` | where the server keeps settings and plugins; empty means the storage of the extension |
+| `consulo.server.systemPath` | where the server keeps caches and indexes, one server at a time; empty means the storage of the workspace, so every window has its own |
 | `consulo.languages.enabled` | the languages Consulo works on, as language ids (`consulo-rust`, …); empty means every file. *Consulo: Choose Languages* picks them |
 | `consulo.languages.autoReload` | reload the window without asking when the file types of the server change |
 

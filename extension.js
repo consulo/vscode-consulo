@@ -262,7 +262,10 @@ async function startServer(context, configuration) {
 
     const storage = context.globalStorageUri.fsPath;
     const configPath = configuration.get('server.configPath', '') || path.join(storage, 'config');
-    const systemPath = configuration.get('server.systemPath', '') || path.join(storage, 'system');
+    // every window runs its own server, and two servers must not share caches: each workspace gets its own system
+    // directory, a window without a folder the one of the extension
+    const workspaceStorage = context.storageUri ? context.storageUri.fsPath : storage;
+    const systemPath = configuration.get('server.systemPath', '') || path.join(workspaceStorage, 'system');
     const java = await jdk.resolveJava(context, configuration, log);
     if (!java) {
         log('no JDK ' + jdk.REQUIRED_VERSION + ' to start the server with');
