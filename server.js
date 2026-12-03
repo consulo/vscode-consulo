@@ -2,6 +2,7 @@ const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
 const download = require('./download');
+const channels = require('./channels');
 
 const MANAGED_HOME_KEY = 'consulo.server.managedHome';
 const PREVIOUS_HOME_KEY = 'consulo.server.previousHome';
@@ -96,29 +97,30 @@ async function resolveServerHome(context, configuration, log) {
     }
 
     const repository = (configuration.get('server.repositoryUrl', '') || DEFAULT_REPOSITORY).replace(/\/+$/, '');
+    const configured = channels.currentChannel();
     const answer = await vscode.window.showInformationMessage(
         'The Consulo language server is not installed.',
         {
             modal: true,
-            detail: 'The newest build of the ' + configuration.get('server.channel', 'release') + ' channel will be downloaded from '
+            detail: 'The newest build of the ' + configured + ' channel will be downloaded from '
                 + new URL(repository).host + ' into the storage of the extension. '
                 + 'Or set "consulo.server.home" to a Consulo language server you have.'
         },
         'Download',
+        'Download from Another Channel…',
         'Choose a Server…'
     );
 
     if (answer === 'Download') {
-        try {
-            const home = await downloadServer(context, repository, configuration.get('server.channel', 'release'), log);
-            await serverBuilds(context).switchTo(home);
-            return home;
-        }
-        catch (error) {
-            log('the server was not downloaded: ' + error.message);
-            vscode.window.showErrorMessage('Consulo: the language server was not downloaded: ' + error.message);
-            return undefined;
-        }
+        return downloadFromChannel(context, repository, configured, log);
+    }
+
+    if (answer === 'Download from Another Channel…') {
+        const channel = await channels.pickChannel({
+            current: configured,
+            placeHolder: 'The channel the language server, its plugins and their updates come from'
+        });
+        return channel ? downloadFromChannel(context, repository, channel, log) : undefined;
     }
 
     if (answer === 'Choose a Server…') {
@@ -144,6 +146,55 @@ async function resolveServerHome(context, configuration, log) {
 }
 
 /**
+ * Downloads the server from the channel; when that fails, offers to try again or to take it from another channel - a
+ * channel may have no build of the server yet. The channel the server comes from becomes the one of its plugins and
+ * updates too.
+ *
+ * @return the home of the server, or undefined when it was not downloaded
+ */
+async function downloadFromChannel(context, repository, channel, log) {
+    const tried = new Set();
+    let current = channel;
+    for (;;) {
+        try {
+            const home = await downloadServer(context, repository, current, log);
+            await channels.setChannel(current);
+            await serverBuilds(context).switchTo(home);
+            return home;
+        }
+        catch (error) {
+            tried.add(current);
+            log('the server was not downloaded from the ' + current + ' channel: ' + error.message);
+
+            const actions = error.noBuild ? [] : ['Retry'];
+            if (tried.size < channels.CHANNEL_COUNT) {
+                actions.push('Try Another Channel…');
+            }
+            const message = error.noBuild
+                ? 'Consulo: the ' + current + ' channel has no build of the language server yet.'
+                : 'Consulo: the language server was not downloaded from the ' + current + ' channel: ' + error.message;
+            const choice = await vscode.window.showErrorMessage(message, ...actions);
+            if (choice === 'Retry') {
+                tried.delete(current);
+                continue;
+            }
+            if (choice !== 'Try Another Channel…') {
+                return undefined;
+            }
+            const next = await channels.pickChannel({
+                current: current,
+                exclude: tried,
+                placeHolder: 'The channel to take the language server, its plugins and their updates from'
+            });
+            if (!next) {
+                return undefined;
+            }
+            current = next;
+        }
+    }
+}
+
+/**
  * Downloads the newest build of the server from the repository and unpacks it into the storage of the extension. The
  * archive carries the build in its layout, "Consulo/platform/build<number>", which names the directory it is kept in.
  *
@@ -157,7 +208,9 @@ async function downloadServer(context, repository, channel, log) {
     }
     catch (error) {
         if (error.statusCode === 404) {
-            throw new Error(new URL(repository).host + ' has no ' + DISTRIBUTION_ID + ' build yet');
+            const noBuild = new Error(new URL(repository).host + ' has no ' + DISTRIBUTION_ID + ' build in the ' + channel + ' channel yet');
+            noBuild.noBuild = true;
+            throw noBuild;
         }
         throw error;
     }

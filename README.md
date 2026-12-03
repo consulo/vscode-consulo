@@ -18,7 +18,9 @@ On the first start the extension tells what it takes over - Consulo works on eve
 other extensions - and offers to limit it to some languages.
 
 The extension starts the Consulo language server itself. On the first start it asks to download the newest build of
-the server from the Consulo hub into its storage (or to choose a server you have).
+the server from the Consulo hub into its storage, from the configured channel or another one (or to choose a server you
+have). When the download fails - a channel may have no build of the server yet - it offers to try again or to take the
+server from another channel, which then becomes the channel of its plugins and updates too.
 
 ### Java
 

@@ -1,5 +1,6 @@
 const vscode = require('vscode');
 const crypto = require('crypto');
+const channels = require('./channels');
 
 const VIEW_ID = 'consuloPlugins';
 const REFRESH_COMMAND = 'consulo.plugins.refresh';
@@ -7,12 +8,6 @@ const SEARCH_COMMAND = 'consulo.plugins.search';
 const RESTART_COMMAND = 'consulo.restartServer';
 const CHECK_UPDATES_COMMAND = 'consulo.checkForUpdates';
 const SELECT_CHANNEL_COMMAND = 'consulo.selectChannel';
-const CHANNELS = [
-    { id: 'release', description: 'Stable builds' },
-    { id: 'beta', description: 'Builds being stabilized' },
-    { id: 'alpha', description: 'Early builds' },
-    { id: 'nightly', description: 'Every build' }
-];
 const LAST_CHECK_KEY = 'consulo.updates.lastCheck';
 const CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 
@@ -163,7 +158,7 @@ class PluginsView {
                 checkingUpdates: this.checkingUpdates,
                 updatingPlatform: this.updatingPlatform,
                 managedBuild: this.builds.isManaged(),
-                channel: vscode.workspace.getConfiguration('consulo').get('server.channel', 'release'),
+                channel: channels.currentChannel(),
                 busy: [...this.busy],
                 canInstall: this.canInstall,
                 canUninstall: this.canUninstall,
@@ -818,14 +813,12 @@ document.addEventListener('click', event => {
  * Picks the channel the server, its plugins and their updates come from; the setting tells the server.
  */
 async function selectChannel() {
-    const configuration = vscode.workspace.getConfiguration('consulo');
-    const current = configuration.get('server.channel', 'release');
-    const picked = await vscode.window.showQuickPick(
-        CHANNELS.map(channel => ({ label: channel.id, description: channel.description, picked: channel.id === current, detail: channel.id === current ? 'Current' : undefined })),
-        { title: 'Consulo: Channel', placeHolder: 'The channel the server, its plugins and their updates come from' }
-    );
-    if (picked && picked.label !== current) {
-        await configuration.update('server.channel', picked.label, vscode.ConfigurationTarget.Global);
+    const picked = await channels.pickChannel({
+        current: channels.currentChannel(),
+        placeHolder: 'The channel the server, its plugins and their updates come from'
+    });
+    if (picked) {
+        await channels.setChannel(picked);
     }
 }
 
