@@ -11,7 +11,7 @@ const FONT_ID = 'consulo-icons';
 const STRIKES = [16, 32];
 const PORTION = 200;
 const MAX_GLYPHS = 6000;
-const GENERATOR_VERSION = 3;
+const GENERATOR_VERSION = 4;
 const THEMES = [
     { id: 'consulo-icons-dark', label: 'Consulo Icons (Dark)', dark: true },
     { id: 'consulo-icons-light', label: 'Consulo Icons (Light)', dark: false }
@@ -205,7 +205,14 @@ function build(fileTypes, icons, hash) {
         version,
         engines: { vscode: '^1.80.0' },
         consuloHash: hash,
-        contributes: { languages, breakpoints: languages.map(language => ({ language: language.id })), productIconThemes, icons: contributedIcons }
+        contributes: {
+            languages,
+            breakpoints: languages.map(language => ({ language: language.id })),
+            // the debugger of the Consulo extension takes these languages: F5 in their files runs it
+            debuggers: [{ type: 'consulo', languages: languages.map(language => language.id) }],
+            productIconThemes,
+            icons: contributedIcons
+        }
     };
 
     const vsixManifest = '<?xml version="1.0" encoding="utf-8"?>\n'

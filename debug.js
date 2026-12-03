@@ -64,8 +64,9 @@ function register(context, request, log) {
 
     context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider(TYPE, {
         resolveDebugConfiguration(folder, configuration) {
-            // F5 without a launch.json: debug what the run marker at the caret runs
-            if (!configuration.type && !configuration.request) {
+            // F5 without a launch.json, or the configuration offered for the active editor: debug what the run marker
+            // at the caret runs
+            if ((!configuration.type && !configuration.request) || configuration.atCaret) {
                 const editor = vscode.window.activeTextEditor;
                 if (!editor) {
                     return undefined;
@@ -73,7 +74,8 @@ function register(context, request, log) {
                 return {
                     type: TYPE,
                     request: 'launch',
-                    name: 'Debug',
+                    name: configuration.name || 'Debug',
+                    noDebug: configuration.noDebug,
                     uri: editor.document.uri.toString(),
                     line: editor.selection.active.line,
                     character: editor.selection.active.character
@@ -82,6 +84,17 @@ function register(context, request, log) {
             return configuration;
         }
     }));
+
+    // offered in the Run and Debug view and the F5 picker whatever the language of the file, so that a file the
+    // editor gives another language than the Consulo ones can be run too
+    context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider(TYPE, {
+        provideDebugConfigurations() {
+            if (!vscode.window.activeTextEditor) {
+                return [];
+            }
+            return [{ type: TYPE, request: 'launch', name: 'Consulo: debug what is at the caret', atCaret: true }];
+        }
+    }, vscode.DebugConfigurationProviderTriggerKind.Dynamic));
 
     context.subscriptions.push(vscode.commands.registerCommand('consulo.debug', (uri, position, name) => {
         const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(uri));
