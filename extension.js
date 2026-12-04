@@ -211,6 +211,11 @@ async function onServerRequest(message) {
         write({ jsonrpc: '2.0', id: message.id, result: { applied } });
         return;
     }
+    if (message.method === 'consulo/quickPick') {
+        // a popup of Consulo which offers a list - a chooser, a menu: the index of the chosen row goes back
+        write({ jsonrpc: '2.0', id: message.id, result: await quickPick(message.params) });
+        return;
+    }
     if (message.method === 'window/showMessageRequest') {
         const params = message.params;
         const titles = (params.actions || []).map(action => action.title);
@@ -221,6 +226,47 @@ async function onServerRequest(message) {
         return;
     }
     write({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found: ' + message.method } });
+}
+
+/**
+ * The rows of a Consulo popup as a quick pick, filtered as typed.
+ *
+ * @returns the index of the chosen row, or null when dismissed
+ */
+async function quickPick(params) {
+    const rows = params.items || [];
+    try {
+        await icons.resolve(rows.map(row => row.icon), request);
+    }
+    catch (error) {
+        log('quickPick icons: ' + error.message);
+    }
+
+    const items = rows.map((row, index) => row.separator
+        ? { label: row.label, kind: vscode.QuickPickItemKind.Separator }
+        : { label: row.label, description: row.description, iconPath: row.icon ? icons.get(row.icon) : undefined, index });
+
+    const pick = vscode.window.createQuickPick();
+    pick.title = params.title;
+    pick.matchOnDescription = true;
+    pick.items = items;
+    const active = items.find(item => item.index === params.activeIndex);
+    if (active) {
+        pick.activeItems = [active];
+    }
+    return new Promise(resolve => {
+        let chosen = null;
+        pick.onDidAccept(() => {
+            const item = pick.selectedItems[0] || pick.activeItems[0];
+            chosen = item && item.index !== undefined ? item.index : null;
+            pick.hide();
+        });
+        pick.onDidHide(() => {
+            pick.dispose();
+            resolve(chosen);
+        });
+        pick.show();
+    });
 }
 
 // the documents Consulo works on: files on disk, and files Consulo serves itself, of the languages it is limited to
@@ -441,6 +487,7 @@ async function activate(context) {
     }
 
     const toRange = range => new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
+    const fromRange = range => ({ start: { line: range.start.line, character: range.start.character }, end: { line: range.end.line, character: range.end.character } });
 
     if (result.capabilities.documentFormattingProvider) {
         context.subscriptions.push(vscode.languages.registerDocumentFormattingEditProvider(SELECTOR, {
@@ -450,6 +497,81 @@ async function activate(context) {
                     options: { tabSize: 4, insertSpaces: true }
                 });
                 log('formatting ' + path.basename(document.uri.fsPath) + ' -> ' + (edits || []).length + ' edits');
+                return (edits || []).map(edit => vscode.TextEdit.replace(toRange(edit.range), edit.newText));
+            }
+        }));
+    }
+
+    if (result.capabilities.documentSymbolProvider) {
+        // the structure view of Consulo: the outline, the breadcrumbs, Go to Symbol in Editor
+        const toSymbol = symbol => {
+            const documentSymbol = new vscode.DocumentSymbol(
+                symbol.name, symbol.detail || '', Math.max(0, symbol.kind - 1), toRange(symbol.range), toRange(symbol.selectionRange));
+            documentSymbol.children = (symbol.children || []).map(toSymbol);
+            return documentSymbol;
+        };
+        context.subscriptions.push(vscode.languages.registerDocumentSymbolProvider(SELECTOR, {
+            async provideDocumentSymbols(document) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const symbols = await request('textDocument/documentSymbol', { textDocument: { uri: document.uri.toString() } });
+                return (symbols || []).map(toSymbol);
+            }
+        }, { label: 'Consulo' }));
+    }
+
+    if (result.capabilities.selectionRangeProvider) {
+        // Expand Selection grows the way Extend Selection of Consulo does
+        const toSelectionRange = selection => selection
+            ? new vscode.SelectionRange(toRange(selection.range), toSelectionRange(selection.parent))
+            : undefined;
+        context.subscriptions.push(vscode.languages.registerSelectionRangeProvider(SELECTOR, {
+            async provideSelectionRanges(document, positions) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const ranges = await request('textDocument/selectionRange', {
+                    textDocument: { uri: document.uri.toString() },
+                    positions: positions.map(position => ({ line: position.line, character: position.character }))
+                });
+                return (ranges || []).map(toSelectionRange);
+            }
+        }));
+    }
+
+    if (result.capabilities.renameProvider) {
+        // the Rename refactoring of Consulo: what it changes comes as an edit of the server, the answer carries none
+        context.subscriptions.push(vscode.languages.registerRenameProvider(SELECTOR, {
+            async prepareRename(document, position) {
+                const prepared = await request('textDocument/prepareRename', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character }
+                });
+                if (!prepared) {
+                    throw new Error('The element cannot be renamed');
+                }
+                return { range: toRange(prepared.range), placeholder: prepared.placeholder };
+            },
+            async provideRenameEdits(document, position, newName) {
+                await request('textDocument/rename', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character },
+                    newName
+                });
+                return new vscode.WorkspaceEdit();
+            }
+        }));
+    }
+
+    if (result.capabilities.documentRangeFormattingProvider) {
+        context.subscriptions.push(vscode.languages.registerDocumentRangeFormattingEditProvider(SELECTOR, {
+            async provideDocumentRangeFormattingEdits(document, range, options) {
+                const edits = await request('textDocument/rangeFormatting', {
+                    textDocument: { uri: document.uri.toString() },
+                    range: fromRange(range),
+                    options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces }
+                });
                 return (edits || []).map(edit => vscode.TextEdit.replace(toRange(edit.range), edit.newText));
             }
         }));
@@ -536,6 +658,7 @@ async function activate(context) {
 
     const navigation = [
         ['definitionProvider', 'textDocument/definition', 'registerDefinitionProvider', 'provideDefinition'],
+        ['declarationProvider', 'textDocument/declaration', 'registerDeclarationProvider', 'provideDeclaration'],
         ['typeDefinitionProvider', 'textDocument/typeDefinition', 'registerTypeDefinitionProvider', 'provideTypeDefinition'],
         ['implementationProvider', 'textDocument/implementation', 'registerImplementationProvider', 'provideImplementation']
     ];
