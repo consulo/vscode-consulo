@@ -35,11 +35,22 @@ function write(message) {
     connection.write(Buffer.concat([Buffer.from('Content-Length: ' + body.length + '\r\n\r\n', 'ascii'), body]));
 }
 
-function request(method, params) {
+/**
+ * @param token when given, cancelling it tells the server the answer is no longer awaited
+ */
+function request(method, params, token) {
     const id = nextId++;
     return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject, method });
         write({ jsonrpc: '2.0', id, method, params });
+        if (token) {
+            const subscription = token.onCancellationRequested(() => {
+                subscription.dispose();
+                if (pending.has(id)) {
+                    notify('$/cancelRequest', { id });
+                }
+            });
+        }
     });
 }
 
@@ -81,7 +92,10 @@ function onMessage(message) {
     }
     pending.delete(message.id);
     if (message.error) {
-        log(entry.method + ' failed: ' + message.error.message);
+        // a cancelled request is not a failure
+        if (message.error.code !== -32800) {
+            log(entry.method + ' failed: ' + message.error.message);
+        }
         entry.reject(new Error(message.error.message));
     }
     else {
@@ -636,16 +650,17 @@ async function activate(context) {
     const completionOptions = result.capabilities.completionProvider;
     if (completionOptions) {
         context.subscriptions.push(vscode.languages.registerCompletionItemProvider(SELECTOR, {
-            async provideCompletionItems(document, position) {
+            async provideCompletionItems(document, position, token) {
                 const list = await request('textDocument/completion', {
                     textDocument: { uri: document.uri.toString() },
                     position: { line: position.line, character: position.character }
-                });
+                }, token);
                 const items = (list && list.items) || [];
                 log('completion ' + path.basename(document.uri.fsPath) + ' ' + position.line + ':' + position.character
                     + ' -> ' + items.length + ' items: ' + items.slice(0, 8).map(item => item.label).join(', '));
                 await icons.resolve(items.map(item => item.consuloIcon), request);
-                return items.map(item => {
+                // incomplete: what Consulo offers depends on the typed prefix, so it is asked again as the user types
+                return new vscode.CompletionList(items.map(item => {
                     const completion = new vscode.CompletionItem(item.label, item.kind ? item.kind - 1 : undefined);
                     completion.detail = item.detail;
                     completion.documentation = item.documentation;
@@ -658,7 +673,7 @@ async function activate(context) {
                             : item.textEdit.newText;
                     }
                     return completion;
-                });
+                }), !!(list && list.isIncomplete));
             }
         }, ...(completionOptions.triggerCharacters || [])));
     }
@@ -854,9 +869,17 @@ async function activate(context) {
                     }
                 });
                 return (items || []).map(item => {
-                    const kind = item.kind === 'quickfix' ? vscode.CodeActionKind.QuickFix : vscode.CodeActionKind.Refactor;
+                    // the kind of the server - refactor.extract.variable, source.organizeImports - places the action in the
+                    // Refactor and Source Action menus
+                    const kind = item.kind ? vscode.CodeActionKind.Empty.append(item.kind) : vscode.CodeActionKind.Refactor;
                     const action = new vscode.CodeAction(item.title, kind);
                     action.lsp = item;
+                    if (item.data && item.data.provider) {
+                        // a refactoring may leave a name to rename right away; the client keeps only the edit of a
+                        // resolved action, so what to rename is passed on to a command run after the action
+                        action.followUp = {};
+                        action.command = { command: 'consulo.afterCodeAction', title: '', arguments: [action.followUp] };
+                    }
                     return action;
                 });
             },
@@ -873,10 +896,13 @@ async function activate(context) {
                 if (resolved && resolved.edit) {
                     action.edit = toWorkspaceEdit(resolved.edit);
                 }
+                if (resolved && resolved.command && resolved.command.command === 'consulo.renameAt' && action.followUp) {
+                    action.followUp.renameAt = resolved.command.arguments;
+                }
                 return action;
             }
         }, {
-            providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.Refactor]
+            providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.Refactor, vscode.CodeActionKind.Source]
         }));
     }
 
@@ -888,6 +914,21 @@ async function activate(context) {
         }));
     }
 
+    context.subscriptions.push(vscode.commands.registerCommand('consulo.afterCodeAction', async followUp => {
+        if (followUp && followUp.renameAt) {
+            await vscode.commands.executeCommand('consulo.renameAt', ...followUp.renameAt);
+        }
+    }));
+    // moves the caret of the editor of the document to the position and starts a rename there
+    context.subscriptions.push(vscode.commands.registerCommand('consulo.renameAt', async (uriText, position) => {
+        const editor = vscode.window.visibleTextEditors.find(candidate => candidate.document.uri.toString() === uriText);
+        if (!editor) {
+            return;
+        }
+        const target = new vscode.Position(position.line, position.character);
+        editor.selection = new vscode.Selection(target, target);
+        await vscode.commands.executeCommand('editor.action.rename');
+    }));
     context.subscriptions.push(vscode.commands.registerCommand('consulo.showReferences', async (uriText, position) => {
         const uri = vscode.Uri.parse(uriText);
         const start = new vscode.Position(position.line, position.character);
