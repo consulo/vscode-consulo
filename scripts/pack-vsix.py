@@ -38,7 +38,7 @@ manifest = '''<?xml version="1.0" encoding="utf-8"?>
       <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace" />
       <Property Id="Microsoft.VisualStudio.Code.LocalizedLanguages" Value="" />
       <Property Id="Microsoft.VisualStudio.Services.GitHubFlavoredMarkdown" Value="true" />
-    </Properties>
+    </Properties>%(icon_meta)s
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Code"/>
@@ -46,13 +46,15 @@ manifest = '''<?xml version="1.0" encoding="utf-8"?>
   <Dependencies/>
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
-    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />%(icon_asset)s
   </Assets>
 </PackageManifest>
 ''' % {
     'name': escape(name), 'version': escape(version), 'publisher': escape(publisher),
     'display': escape(pkg.get('displayName', name)), 'description': escape(pkg.get('description', '')),
-    'engine': escape(pkg['engines']['vscode'])}
+    'engine': escape(pkg['engines']['vscode']),
+    'icon_meta': ('\n    <Icon>extension/%s</Icon>' % escape(pkg['icon'])) if pkg.get('icon') else '',
+    'icon_asset': ('\n    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/%s" Addressable="true" />' % escape(pkg['icon'])) if pkg.get('icon') else ''}
 
 target = os.path.join(out_dir, '%s-%s.vsix' % (name, version))
 with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as z:
