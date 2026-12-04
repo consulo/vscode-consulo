@@ -8,6 +8,8 @@ const MANAGED_HOME_KEY = 'consulo.server.managedHome';
 const PREVIOUS_HOME_KEY = 'consulo.server.previousHome';
 const DISTRIBUTION_ID = 'consulo.dist.lsp.server';
 const DEFAULT_REPOSITORY = 'https://hub.consulo.io/api/repository';
+// the plugins which come with the server: they are downloaded into the build of the server, for its version
+const BUNDLED_PLUGINS = ['consulo.codicon.icon.theme'];
 
 function isHome(directory) {
     return !!directory && fs.existsSync(path.join(directory, 'boot'));
@@ -90,13 +92,15 @@ async function resolveServerHome(context, configuration, log) {
         return undefined;
     }
 
+    const repository = (configuration.get('server.repositoryUrl', '') || DEFAULT_REPOSITORY).replace(/\/+$/, '');
     const managed = context.globalState.get(MANAGED_HOME_KEY, '');
     if (isHome(managed)) {
         removePreviousBuild(context, managed, log);
+        // a build the server updated itself to comes without them
+        await downloadBundledPlugins(managed, repository, channels.currentChannel(), log);
         return managed;
     }
 
-    const repository = (configuration.get('server.repositoryUrl', '') || DEFAULT_REPOSITORY).replace(/\/+$/, '');
     const configured = channels.currentChannel();
     const answer = await vscode.window.showInformationMessage(
         'The Consulo language server is not installed.',
@@ -158,6 +162,7 @@ async function downloadFromChannel(context, repository, channel, log) {
     for (;;) {
         try {
             const home = await downloadServer(context, repository, current, log);
+            await downloadBundledPlugins(home, repository, current, log);
             await channels.setChannel(current);
             await serverBuilds(context).switchTo(home);
             return home;
@@ -235,6 +240,51 @@ async function downloadServer(context, repository, channel, log) {
     finally {
         fs.rmSync(file, { force: true });
         fs.rmSync(staging, { recursive: true, force: true });
+    }
+}
+
+/**
+ * @return the version of the platform of the build: the number in its directory, "build<number>"
+ */
+function platformVersion(home) {
+    const match = /^build(.+)$/.exec(path.basename(home));
+    return match ? match[1] : 'SNAPSHOT';
+}
+
+/**
+ * Downloads into the build of the server the plugins which come with it and are not there yet. A plugin which is not
+ * downloaded only goes missing - the server starts without it.
+ */
+async function downloadBundledPlugins(home, repository, channel, log) {
+    const pluginsDirectory = path.join(home, 'plugins');
+    for (const id of BUNDLED_PLUGINS) {
+        if (fs.existsSync(path.join(pluginsDirectory, id))) {
+            continue;
+        }
+
+        const url = repository + '/download?channel=' + encodeURIComponent(channel)
+            + '&platformVersion=' + encodeURIComponent(platformVersion(home)) + '&id=' + encodeURIComponent(id);
+        const staging = path.join(pluginsDirectory, '.unpack-' + id + '-' + Date.now());
+        const file = staging + '.archive';
+        try {
+            const response = await download.request(url);
+            fs.mkdirSync(staging, { recursive: true });
+            await download.downloadWithProgress('Consulo: downloading ' + id, response, file);
+            await download.unpack(file, staging);
+            const unpacked = download.findDirectory(staging, 3, directory => fs.existsSync(path.join(directory, 'lib')));
+            if (!unpacked) {
+                throw new Error('the downloaded archive has no plugin in it');
+            }
+            fs.renameSync(unpacked, path.join(pluginsDirectory, id));
+            log('the plugin ' + id + ' is downloaded into ' + pluginsDirectory);
+        }
+        catch (error) {
+            log('the plugin ' + id + ' was not downloaded: ' + error.message);
+        }
+        finally {
+            fs.rmSync(file, { force: true });
+            fs.rmSync(staging, { recursive: true, force: true });
+        }
     }
 }
 

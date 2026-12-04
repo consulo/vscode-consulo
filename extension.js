@@ -10,6 +10,7 @@ const settings = require('./settings');
 const progress = require('./progress');
 const run = require('./run');
 const plugins = require('./plugins');
+const templates = require('./templates');
 const jdk = require('./jdk');
 const server = require('./server');
 const debug = require('./debug');
@@ -475,6 +476,7 @@ async function activate(context) {
     vscode.commands.executeCommand('setContext', 'consulo.reloadAvailable', methods.has('consulo/projects/reload'));
     if (methods.has('consulo/plugins/list')) {
         plugins.register(context, request, log, restartServer, methods, server.serverBuilds(context));
+        templates.register(context, request, log, restartServer, methods);
     }
 
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);

@@ -183,6 +183,11 @@
         "category": "Consulo"
       },
       {
+        "command": "consulo.chooseTemplates",
+        "title": "Choose Plugin Templates",
+        "category": "Consulo"
+      },
+      {
         "command": "consulo.configureSdks",
         "title": "Configure SDKs",
         "category": "Consulo"
