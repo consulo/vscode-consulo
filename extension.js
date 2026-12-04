@@ -6,7 +6,6 @@ const path = require('path');
 const languages = require('./languages');
 const icons = require('./icons');
 const lineMarkers = require('./lineMarkers');
-const structure = require('./structure');
 const progress = require('./progress');
 const run = require('./run');
 const plugins = require('./plugins');
@@ -417,7 +416,6 @@ async function activate(context) {
     languages.sync(context, request, log).catch(error => log('languages: ' + error.message));
 
     vscode.workspace.textDocuments.forEach(didOpen);
-    structure.register(context, request, log);
     const experimental = result.capabilities.experimental || {};
     const methods = new Set((experimental.consulo && experimental.consulo.methods) || []);
     if (methods.has('consulo/build')) {

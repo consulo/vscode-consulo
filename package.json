@@ -107,12 +107,6 @@
       "editor.semanticHighlighting.enabled": true
     },
     "views": {
-      "explorer": [
-        {
-          "id": "consuloStructure",
-          "name": "Consulo Structure"
-        }
-      ],
       "consulo": [
         {
           "type": "webview",
