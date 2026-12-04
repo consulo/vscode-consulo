@@ -540,6 +540,36 @@ async function activate(context) {
         }));
     }
 
+    if (result.capabilities.colorProvider) {
+        // the colour swatches of Consulo's gutter, inline; a colour picked is written the way the code spells it
+        const fromColor = color => ({ red: color.red, green: color.green, blue: color.blue, alpha: color.alpha });
+        context.subscriptions.push(vscode.languages.registerColorProvider(SELECTOR, {
+            async provideDocumentColors(document) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const colors = await request('textDocument/documentColor', { textDocument: { uri: document.uri.toString() } });
+                return (colors || []).map(information => new vscode.ColorInformation(
+                    toRange(information.range),
+                    new vscode.Color(information.color.red, information.color.green, information.color.blue, information.color.alpha)));
+            },
+            async provideColorPresentations(color, { document, range }) {
+                const presentations = await request('textDocument/colorPresentation', {
+                    textDocument: { uri: document.uri.toString() },
+                    color: fromColor(color),
+                    range: fromRange(range)
+                });
+                return (presentations || []).map(presentation => {
+                    const result = new vscode.ColorPresentation(presentation.label);
+                    if (presentation.textEdit) {
+                        result.textEdit = vscode.TextEdit.replace(toRange(presentation.textEdit.range), presentation.textEdit.newText);
+                    }
+                    return result;
+                });
+            }
+        }));
+    }
+
     if (result.capabilities.renameProvider) {
         // the Rename refactoring of Consulo: what it changes comes as an edit of the server, the answer carries none
         context.subscriptions.push(vscode.languages.registerRenameProvider(SELECTOR, {
