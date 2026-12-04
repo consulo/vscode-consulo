@@ -46,6 +46,9 @@ class PluginsView {
         this.restartRequired = false;
         this.busy = new Set();
         this.panels = new Map();
+        // the search of the marketplace with filters, such as /extension:*.yaml, which the server resolves:
+        // { query, ids, loading, error }
+        this.search = undefined;
     }
 
     resolveWebviewView(view) {
@@ -89,6 +92,12 @@ class PluginsView {
         }
         else if (message.type === 'updateAll') {
             this.updateAll();
+        }
+        else if (message.type === 'installAll') {
+            this.installAll((message.id || '').split(',').filter(Boolean));
+        }
+        else if (message.type === 'search') {
+            this.searchRepository(message.query);
         }
     }
 
@@ -162,7 +171,8 @@ class PluginsView {
                 busy: [...this.busy],
                 canInstall: this.canInstall,
                 canUninstall: this.canUninstall,
-                canBrowse: this.canBrowse
+                canBrowse: this.canBrowse,
+                search: this.search
             });
         }
     }
@@ -308,6 +318,74 @@ class PluginsView {
         }
     }
 
+    /**
+     * Searches the marketplace with the query of the plugins page of the server - its filters, such as
+     * /extension:*.yaml, find the plugins which support what the project has.
+     */
+    showQuery(query) {
+        this.loadAvailable(false);
+        vscode.commands.executeCommand(VIEW_ID + '.focus').then(() => {
+            if (this.view) {
+                this.view.webview.postMessage({ type: 'setQuery', query });
+            }
+        });
+        this.searchRepository(query);
+    }
+
+    /**
+     * Asks the server which plugins of the repository a query with filters matches; a query without filters the view
+     * matches by itself.
+     */
+    async searchRepository(query) {
+        if (!hasFilters(query)) {
+            this.search = undefined;
+            this.changed();
+            return;
+        }
+        this.search = { query, ids: [], loading: true };
+        this.changed();
+        try {
+            const ids = await this.request('consulo/plugins/search', { query }) || [];
+            if (this.search && this.search.query === query) {
+                this.search = { query, ids, loading: false };
+            }
+        }
+        catch (error) {
+            if (this.search && this.search.query === query) {
+                this.search = { query, ids: [], loading: false, error: error.message };
+            }
+        }
+        this.changed();
+    }
+
+    async installAll(ids) {
+        const pending = ids.filter(id => !this.isInstalled(id) && !this.busy.has(id));
+        if (pending.length === 0) {
+            return;
+        }
+        pending.forEach(id => this.busy.add(id));
+        this.changed();
+        try {
+            const result = await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: 'Consulo: installing ' + pending.length + ' plugins' },
+                () => this.request('consulo/plugins/install', { ids: pending })
+            );
+            const changed = (result && result.changed) || [];
+            this.log('installed ' + changed.join(', '));
+            await this.load(false);
+            if (result && result.restartRequired) {
+                this.askRestart('Installed ' + changed.map(other => (this.find(other) || { name: other }).name).join(', ') + '.');
+            }
+        }
+        catch (error) {
+            vscode.window.showErrorMessage('Consulo: the plugins were not installed: ' + error.message);
+        }
+        finally {
+            pending.forEach(id => this.busy.delete(id));
+            this.changed();
+        }
+    }
+
     showTab(tab) {
         vscode.commands.executeCommand(VIEW_ID + '.focus').then(() => {
             if (this.view) {
@@ -407,6 +485,13 @@ class PluginsView {
     }
 }
 
+// the filters of a search of the plugins page, which only the server can resolve: /tag:vcs, /extension:*.yaml
+const FILTER_PATTERN = /(^|\s)\/[a-z]+:/;
+
+function hasFilters(query) {
+    return !!query && FILTER_PATTERN.test(query);
+}
+
 function prepare(plugin) {
     return Object.assign(plugin, {
         reason: plugin.loaded || plugin.pendingInstall || !plugin.status ? undefined : (REASONS[plugin.status] || plugin.status),
@@ -496,6 +581,8 @@ function listHtml(webview) {
   color: var(--vscode-descriptionForeground); background: transparent; font-size: 0.9em; }
 .filter.selected { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-color: var(--vscode-button-background); }
 .filter .count { opacity: 0.8; margin-left: 4px; }
+.searchBar { display: flex; align-items: center; gap: 6px; width: 100%; }
+.searchBar span { flex: 1; }
 .row { display: flex; gap: 10px; padding: 6px 12px; cursor: pointer; outline: none; }
 .row:hover { background: var(--vscode-list-hoverBackground); }
 .row:focus { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
@@ -524,6 +611,8 @@ mark { background: var(--vscode-editor-findMatchHighlightBackground); color: inh
 <script nonce="${scriptNonce}">
 const vscode = acquireVsCodeApi();
 const state = Object.assign({ query: '', filter: 'all', tab: 'installed' }, vscode.getState() || {});
+const FILTER_PATTERN = /(^|\\s)\\/[a-z]+:/;
+function hasFilters(query) { return !!query && FILTER_PATTERN.test(query); }
 const FILTERS = [
   { id: 'all', label: 'All', test: p => true },
   { id: 'loaded', label: 'Loaded', test: p => p.loaded && !p.platform },
@@ -612,6 +701,19 @@ function render() {
     if (data.loadingAvailable) { list.innerHTML = '<div class="empty">Loading the plugins of the repository…</div>'; return; }
     if (data.availableError) { list.innerHTML = '<div class="empty">The repository is not reachable: ' + escapeHtml(data.availableError) + '</div>'; return; }
     if (!data.availableLoaded) { list.innerHTML = '<div class="empty">Loading…</div>'; return; }
+    if (hasFilters(state.query)) {
+      const found = data.search && data.search.query === state.query ? data.search : undefined;
+      if (!found || found.loading) { list.innerHTML = '<div class="empty">Searching…</div>'; return; }
+      if (found.error) { list.innerHTML = '<div class="empty">The search failed: ' + escapeHtml(found.error) + '</div>'; return; }
+      const shown = data.available.filter(p => found.ids.includes(p.id));
+      const installable = shown.filter(p => !isInstalled(p.id));
+      if (installable.length > 1 && data.canInstall) {
+        filters.innerHTML = '<div class="searchBar"><span>' + shown.length + ' found</span><button class="action" data-action="installAll" data-id="'
+          + escapeHtml(installable.map(p => p.id).join(',')) + '">Install All</button></div>';
+      }
+      renderRows(shown, [], true);
+      return;
+    }
     renderRows(data.available.filter(p => matches(p, words)), words, true);
     return;
   }
@@ -665,7 +767,15 @@ function renderRows(shown, words, marketplace) {
     + '<div class="footer"><span class="vendor">' + highlight(p.vendor || p.id, words) + '</span>' + action(p, marketplace) + '</div></div></div>').join('');
 }
 function save() { vscode.setState(state); }
-search.addEventListener('input', () => { state.query = search.value; save(); render(); });
+let searchTimer;
+// a query with filters is resolved by the server, a little after the typing stops
+function requestSearch() {
+  clearTimeout(searchTimer);
+  if (state.tab === 'marketplace' && FILTER_PATTERN.test(state.query)) {
+    searchTimer = setTimeout(() => vscode.postMessage({ type: 'search', query: state.query }), 300);
+  }
+}
+search.addEventListener('input', () => { state.query = search.value; save(); render(); requestSearch(); });
 search.addEventListener('keydown', event => {
   if (event.key === 'ArrowDown') { const first = list.querySelector('.row'); if (first) { first.focus(); event.preventDefault(); } }
   if (event.key === 'Escape') { search.value = ''; state.query = ''; save(); render(); }
@@ -680,7 +790,7 @@ document.addEventListener('click', event => {
   const tab = event.target.closest('.tab');
   if (tab) {
     state.tab = tab.dataset.tab; save(); render();
-    if (state.tab === 'marketplace') vscode.postMessage({ type: 'marketplace' });
+    if (state.tab === 'marketplace') { vscode.postMessage({ type: 'marketplace' }); requestSearch(); }
     return;
   }
   const filter = event.target.closest('.filter');
@@ -699,6 +809,7 @@ window.addEventListener('message', event => {
   const message = event.data;
   if (message.type === 'plugins') { data = message; render(); }
   else if (message.type === 'showTab') { state.tab = message.tab; save(); render(); }
+  else if (message.type === 'setQuery') { state.tab = 'marketplace'; state.query = message.query; search.value = message.query; save(); render(); }
   else if (message.type === 'focusSearch') { search.focus(); search.select(); }
 });
 render();

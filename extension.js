@@ -114,6 +114,8 @@ const codeLensesChanged = new vscode.EventEmitter();
 let refreshLineMarkers = () => {};
 // takes the changes of an open settings page
 let updateSettings = () => {};
+// the Plugins view, once the server can list plugins
+let pluginsView;
 
 function onServerNotification(message) {
     if (message.method === 'window/showMessage') {
@@ -123,6 +125,18 @@ function onServerNotification(message) {
             : params.type === 2 ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
         if (params.type !== 4) {
             show('Consulo: ' + params.message);
+        }
+        return;
+    }
+    if (message.method === 'consulo/plugins/show') {
+        // the plugins page of the server: a search - the plugin advertiser searches with filters such as
+        // /extension:*.yaml - or one plugin
+        const params = message.params || {};
+        if (pluginsView && params.query) {
+            pluginsView.showQuery(params.query);
+        }
+        else if (pluginsView && params.ids && params.ids.length > 0) {
+            pluginsView.loadAvailable(false).then(() => pluginsView.open(params.ids[0]));
         }
         return;
     }
@@ -485,7 +499,7 @@ async function activate(context) {
     }
     vscode.commands.executeCommand('setContext', 'consulo.reloadAvailable', methods.has('consulo/projects/reload'));
     if (methods.has('consulo/plugins/list')) {
-        plugins.register(context, request, log, restartServer, methods, server.serverBuilds(context));
+        pluginsView = plugins.register(context, request, log, restartServer, methods, server.serverBuilds(context));
         templates.register(context, request, log, restartServer, methods);
     }
 
