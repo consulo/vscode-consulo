@@ -6,6 +6,7 @@ const path = require('path');
 const languages = require('./languages');
 const icons = require('./icons');
 const lineMarkers = require('./lineMarkers');
+const settings = require('./settings');
 const progress = require('./progress');
 const run = require('./run');
 const plugins = require('./plugins');
@@ -110,6 +111,8 @@ const inlayHintsChanged = new vscode.EventEmitter();
 const codeLensesChanged = new vscode.EventEmitter();
 // the gutter icons are drawn again whenever the lenses are: once the analysis of the server finished
 let refreshLineMarkers = () => {};
+// takes the changes of an open settings page
+let updateSettings = () => {};
 
 function onServerNotification(message) {
     if (message.method === 'window/showMessage') {
@@ -120,6 +123,10 @@ function onServerNotification(message) {
         if (params.type !== 4) {
             show('Consulo: ' + params.message);
         }
+        return;
+    }
+    if (message.method === 'consulo/ui/update') {
+        updateSettings(message.params);
         return;
     }
     if (message.method === 'consulo/dap/event') {
@@ -227,6 +234,19 @@ async function onServerRequest(message) {
     if (message.method === 'consulo/quickPick') {
         // a popup of Consulo which offers a list - a chooser, a menu: the index of the chosen row goes back
         write({ jsonrpc: '2.0', id: message.id, result: await quickPick(message.params) });
+        return;
+    }
+    if (message.method === 'consulo/openDialog') {
+        // a file chooser of Consulo: the client and the server share the machine, so the paths go back as they are
+        const params = message.params || {};
+        const picked = await vscode.window.showOpenDialog({
+            title: params.title,
+            canSelectFiles: !!params.canSelectFiles,
+            canSelectFolders: !!params.canSelectFolders,
+            canSelectMany: !!params.canSelectMany,
+            defaultUri: params.defaultPath ? vscode.Uri.file(params.defaultPath) : undefined
+        });
+        write({ jsonrpc: '2.0', id: message.id, result: (picked || []).map(uri => uri.fsPath) });
         return;
     }
     if (message.method === 'window/showMessageRequest') {
@@ -967,6 +987,7 @@ async function activate(context) {
     }));
 
     refreshLineMarkers = lineMarkers.register(context, request, log, isOurs);
+    updateSettings = settings.register(context, request, log);
 
     if (result.capabilities.codeLensProvider) {
         context.subscriptions.push(vscode.languages.registerCodeLensProvider(SELECTOR, {

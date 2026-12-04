@@ -183,6 +183,11 @@
         "category": "Consulo"
       },
       {
+        "command": "consulo.configureSdks",
+        "title": "Configure SDKs",
+        "category": "Consulo"
+      },
+      {
         "command": "consulo.reloadProjects",
         "title": "Reload Projects",
         "category": "Consulo",

@@ -1,0 +1,389 @@
+// The settings page drawn in the webview: the nodes the server tells become elements here, what the user does goes
+// back to the extension as messages.
+const vscode = acquireVsCodeApi();
+let icons = {};
+// the nodes the user collapsed, the server keeps them expanded otherwise
+const collapsed = new Set();
+
+function send(id, event, value) {
+  vscode.postMessage({ type: 'event', id, event, value });
+}
+
+function isDark() {
+  return document.body.classList.contains('vscode-dark') || document.body.classList.contains('vscode-high-contrast');
+}
+
+function icon(key) {
+  if (!key || !icons[key]) {
+    return null;
+  }
+  const img = document.createElement('img');
+  img.className = 'icon';
+  img.src = isDark() ? icons[key].dark : icons[key].light;
+  return img;
+}
+
+function el(tag, className) {
+  const element = document.createElement(tag);
+  if (className) {
+    element.className = className;
+  }
+  return element;
+}
+
+function segments(target, item) {
+  const image = icon(item.icon);
+  if (image) {
+    target.appendChild(image);
+  }
+  const text = el('span');
+  for (const segment of item.segments || []) {
+    const span = el('span', [segment.bold ? 'bold' : '', segment.italic ? 'italic' : '', segment.grayed ? 'grayed' : ''].join(' ').trim());
+    span.textContent = segment.text;
+    text.appendChild(span);
+  }
+  target.appendChild(text);
+  if (item.tooltip) {
+    target.title = item.tooltip;
+  }
+}
+
+function render(node) {
+  if (!node) {
+    return null;
+  }
+  let element;
+  switch (node.type) {
+    case 'text': {
+      element = el('span', 'text');
+      const image = icon(node.icon);
+      if (image) {
+        element.appendChild(image);
+      }
+      if (node.text) {
+        element.appendChild(document.createTextNode(node.text));
+      }
+      break;
+    }
+    case 'link': {
+      element = el('a', 'text');
+      element.href = '#';
+      element.textContent = node.text;
+      element.onclick = event => { event.preventDefault(); send(node.id, 'click'); };
+      break;
+    }
+    case 'button':
+    case 'toggle': {
+      element = el('button', node.text ? '' : 'icon-only');
+      const image = icon(node.icon);
+      if (image) {
+        element.appendChild(image);
+      }
+      if (node.text) {
+        element.appendChild(document.createTextNode(node.text));
+      }
+      if (!node.text && !image) {
+        element.textContent = '?';
+      }
+      element.disabled = !!node.disabled;
+      element.onclick = () => send(node.id, 'click');
+      break;
+    }
+    case 'checkbox': {
+      element = el('label', 'text');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = !!node.value;
+      box.onchange = () => send(node.id, 'change', box.checked);
+      element.appendChild(box);
+      element.appendChild(document.createTextNode(node.text || ''));
+      break;
+    }
+    case 'input': {
+      element = el('div', 'input');
+      const input = el('input');
+      input.value = node.value;
+      input.readOnly = !node.editable;
+      input.dataset.id = node.id;
+      const commit = () => {
+        if (input.value !== node.value) {
+          node.value = input.value;
+          send(node.id, 'change', input.value);
+        }
+      };
+      input.onchange = commit;
+      input.onkeydown = event => { if (event.key === 'Enter') { commit(); } };
+      for (const extension of (node.extensions || []).filter(it => it.left)) {
+        element.appendChild(extensionButton(node, extension));
+      }
+      element.appendChild(input);
+      for (const extension of (node.extensions || []).filter(it => !it.left)) {
+        element.appendChild(extensionButton(node, extension));
+      }
+      break;
+    }
+    case 'separator':
+      element = el('div', 'separator');
+      break;
+    case 'split': {
+      element = el('div', 'split');
+      const first = el('div', 'first');
+      first.style.flex = '0 0 ' + (node.proportion || 50) + '%';
+      append(first, render(node.first), true);
+      const second = el('div', 'second');
+      append(second, render(node.second), true);
+      element.appendChild(first);
+      element.appendChild(second);
+      break;
+    }
+    case 'dock': {
+      element = el('div', 'dock');
+      append(element, render(node.top));
+      const middle = el('div', 'dock-middle');
+      append(middle, render(node.left));
+      append(middle, render(node.center), true);
+      append(middle, render(node.right));
+      element.appendChild(middle);
+      append(element, render(node.bottom));
+      break;
+    }
+    case 'grid': {
+      element = el('div', 'grid');
+      for (const cell of node.children || []) {
+        const child = render(cell);
+        if (child) {
+          child.style.gridRow = String(cell.row + 1);
+          child.style.gridColumn = String(cell.column + 1);
+          element.appendChild(child);
+        }
+      }
+      break;
+    }
+    case 'scroll': {
+      element = el('div', 'scroll');
+      for (const child of node.children || []) {
+        append(element, render(child), true);
+      }
+      break;
+    }
+    case 'row': {
+      element = el('div', 'row');
+      for (const child of node.children || []) {
+        append(element, render(child));
+      }
+      break;
+    }
+    case 'group': {
+      element = el('div', 'column group');
+      const title = el('div', 'group-title');
+      title.textContent = node.text;
+      element.appendChild(title);
+      for (const child of node.children || []) {
+        append(element, render(child));
+      }
+      break;
+    }
+    case 'column': {
+      element = el('div', 'column');
+      const children = node.children || [];
+      for (const child of children) {
+        append(element, render(child), children.length === 1);
+      }
+      break;
+    }
+    case 'tabs': {
+      element = el('div', 'tabs');
+      const headers = el('div', 'tab-headers');
+      let content = null;
+      for (const tab of node.tabs || []) {
+        const header = el('div', 'tab-header' + (tab.selected ? ' selected' : ''));
+        header.textContent = tab.title;
+        header.onclick = () => send(tab.id, 'select');
+        headers.appendChild(header);
+        if (tab.selected) {
+          content = tab.content;
+        }
+      }
+      element.appendChild(headers);
+      const body = el('div', 'tab-content');
+      append(body, render(content), true);
+      element.appendChild(body);
+      break;
+    }
+    case 'tree':
+      element = renderTree(node);
+      break;
+    case 'table':
+      element = renderTable(node);
+      break;
+    case 'empty':
+      element = el('div');
+      break;
+    default:
+      element = el('span', 'unsupported');
+      element.textContent = node.text || node.type;
+  }
+  if (node.disabled && node.type !== 'button' && node.type !== 'toggle') {
+    element.classList.add('disabled');
+  }
+  element.dataset.node = node.id;
+  return element;
+}
+
+function extensionButton(node, extension) {
+  const button = el('button');
+  const image = icon(extension.icon);
+  if (image) {
+    button.appendChild(image);
+  }
+  else {
+    button.textContent = '...';
+  }
+  button.onclick = () => send(node.id, 'extension', extension.index);
+  return button;
+}
+
+function append(parent, child, fill) {
+  if (child) {
+    if (fill) {
+      child.classList.add('fill');
+    }
+    parent.appendChild(child);
+  }
+}
+
+function renderTree(node) {
+  const list = el('div', 'list');
+  list.tabIndex = 0;
+  const selected = new Set(node.selected || []);
+  const visible = [];
+  const add = (items, depth) => {
+    for (const item of items) {
+      const expanded = item.expanded && !collapsed.has(item.id);
+      const row = el('div', 'item' + (selected.has(item.id) ? ' selected' : ''));
+      row.style.paddingLeft = (4 + depth * 16) + 'px';
+      const twisty = el('span', 'twisty');
+      twisty.textContent = item.leaf ? '' : (expanded ? '\u25BE' : '\u25B8');
+      const toggle = () => {
+        if (item.leaf) {
+          return;
+        }
+        if (expanded) {
+          collapsed.add(item.id);
+          send(node.id, 'collapse', item.id);
+        }
+        else {
+          collapsed.delete(item.id);
+          send(node.id, 'expand', item.id);
+        }
+      };
+      twisty.onclick = event => { event.stopPropagation(); toggle(); };
+      row.appendChild(twisty);
+      segments(row, item);
+      row.onclick = () => { list.focus(); send(node.id, 'select', item.id); };
+      row.ondblclick = toggle;
+      list.appendChild(row);
+      visible.push(item);
+      if (expanded && item.children) {
+        add(item.children, depth + 1);
+      }
+    }
+  };
+  add(node.children || [], 0);
+  list.onkeydown = event => {
+    const index = visible.findIndex(item => selected.has(item.id));
+    if (event.key === 'ArrowDown' && index + 1 < visible.length) {
+      send(node.id, 'select', visible[index + 1].id);
+      event.preventDefault();
+    }
+    else if (event.key === 'ArrowUp' && index > 0) {
+      send(node.id, 'select', visible[index - 1].id);
+      event.preventDefault();
+    }
+  };
+  return list;
+}
+
+function renderTable(node) {
+  const list = el('div', 'list');
+  list.tabIndex = 0;
+  const table = el('table', 'table');
+  if (node.headers) {
+    const head = el('tr');
+    for (const header of node.headers) {
+      const th = el('th');
+      th.textContent = header;
+      head.appendChild(th);
+    }
+    table.appendChild(head);
+  }
+  for (const row of node.rows || []) {
+    const tr = el('tr', row.selected ? 'selected' : '');
+    for (const cell of row.cells) {
+      const td = el('td');
+      const content = el('span', 'text');
+      segments(content, cell);
+      td.appendChild(content);
+      tr.appendChild(td);
+    }
+    tr.onclick = () => { list.focus(); send(node.id, 'select', row.index); };
+    table.appendChild(tr);
+  }
+  list.appendChild(table);
+  return list;
+}
+
+function show(root) {
+  // keep what the user is in the middle of: the focused field, the scroll of the lists
+  const active = document.activeElement;
+  const focusedNode = active && active.closest('[data-node]') ? active.closest('[data-node]').dataset.node : null;
+  const focusedInput = active && active.tagName === 'INPUT' ? { value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
+  const scrolls = {};
+  document.querySelectorAll('.list, .scroll, .second').forEach(element => {
+    const owner = element.dataset.node || (element.closest('[data-node]') || {}).dataset?.node;
+    if (owner) {
+      scrolls[owner + element.className] = element.scrollTop;
+    }
+  });
+
+  const container = document.getElementById('root');
+  container.replaceChildren();
+  const element = render(root);
+  if (element) {
+    element.classList.add('fill');
+    container.appendChild(element);
+  }
+
+  document.querySelectorAll('.list, .scroll, .second').forEach(element => {
+    const owner = element.dataset.node || (element.closest('[data-node]') || {}).dataset?.node;
+    const key = owner + element.className;
+    if (owner && scrolls[key] !== undefined) {
+      element.scrollTop = scrolls[key];
+    }
+  });
+  if (focusedNode) {
+    const target = container.querySelector('[data-node="' + focusedNode + '"]');
+    const focusable = target && (target.matches('input, .list, button') ? target : target.querySelector('input, .list, button'));
+    if (focusable) {
+      if (focusedInput && focusable.tagName === 'INPUT') {
+        focusable.value = focusedInput.value;
+        focusable.focus();
+        focusable.setSelectionRange(focusedInput.start, focusedInput.end);
+      }
+      else {
+        focusable.focus();
+      }
+    }
+  }
+}
+
+window.addEventListener('message', event => {
+  const message = event.data;
+  if (message.type === 'render') {
+    icons = message.icons || {};
+    show(message.root);
+  }
+});
+document.getElementById('ok').onclick = () => vscode.postMessage({ type: 'close', apply: true });
+document.getElementById('cancel').onclick = () => vscode.postMessage({ type: 'close', apply: false });
+vscode.postMessage({ type: 'ready' });
