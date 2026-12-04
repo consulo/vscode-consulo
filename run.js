@@ -1,4 +1,5 @@
 const vscode = require('vscode');
+const buildOutput = require('./buildOutput');
 
 /**
  * Building and running through Consulo: the build is one of its tasks, its compiler messages are problems of their own,
@@ -19,7 +20,15 @@ function registerBuild(context, request, log) {
             rebuild: !!definition.rebuild
         };
         write((params.rebuild ? 'Rebuilding' : params.module ? 'Building the module' : 'Building the project') + ' with Consulo...\r\n');
-        const result = await request('consulo/build', params);
+        // what the build prints while it runs comes as its events, into this terminal
+        const detach = buildOutput.attachTask(write);
+        let result;
+        try {
+            result = await request('consulo/build', params);
+        }
+        finally {
+            await detach();
+        }
 
         problems.clear();
         const byFile = new Map();

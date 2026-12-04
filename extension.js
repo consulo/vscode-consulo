@@ -11,6 +11,7 @@ const progress = require('./progress');
 const run = require('./run');
 const plugins = require('./plugins');
 const templates = require('./templates');
+const buildOutput = require('./buildOutput');
 const jdk = require('./jdk');
 const server = require('./server');
 const debug = require('./debug');
@@ -116,6 +117,8 @@ let refreshLineMarkers = () => {};
 let updateSettings = () => {};
 // the Plugins view, once the server can list plugins
 let pluginsView;
+// takes the build and sync events of the server
+let onBuildEvent = () => {};
 
 function onServerNotification(message) {
     if (message.method === 'window/showMessage') {
@@ -126,6 +129,10 @@ function onServerNotification(message) {
         if (params.type !== 4) {
             show('Consulo: ' + params.message);
         }
+        return;
+    }
+    if (message.method === 'consulo/build/event') {
+        onBuildEvent(message.params);
         return;
     }
     if (message.method === 'consulo/plugins/show') {
@@ -1014,6 +1021,7 @@ async function activate(context) {
 
     refreshLineMarkers = lineMarkers.register(context, request, log, isOurs);
     updateSettings = settings.register(context, request, log);
+    onBuildEvent = buildOutput.register(context);
 
     if (result.capabilities.codeLensProvider) {
         context.subscriptions.push(vscode.languages.registerCodeLensProvider(SELECTOR, {
