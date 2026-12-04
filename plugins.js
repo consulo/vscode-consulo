@@ -814,7 +814,7 @@ window.addEventListener('message', event => {
 });
 render();
 vscode.postMessage({ type: 'ready' });
-if (state.tab === 'marketplace') vscode.postMessage({ type: 'marketplace' });
+if (state.tab === 'marketplace') { vscode.postMessage({ type: 'marketplace' }); requestSearch(); }
 </script>
 </body></html>`;
 }

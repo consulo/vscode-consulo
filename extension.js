@@ -1032,6 +1032,58 @@ async function activate(context) {
         }));
     }
 
+    if (methods.has('consulo/banners')) {
+        // the banners Consulo shows over an editor - a plugin which supports the file, a generated file - as notifications
+        // when the file is shown, each once; the server opens a file it does not get otherwise for them, until it closes
+        const bannerFiles = new Set();
+        const shownBanners = new Set();
+        const showBanners = async editor => {
+            const document = editor && editor.document;
+            if (!document || document.uri.scheme !== 'file') {
+                return;
+            }
+            const uri = document.uri.toString();
+            bannerFiles.add(uri);
+            let banners;
+            try {
+                banners = await request('consulo/banners', { uri }) || [];
+            }
+            catch (error) {
+                log('banners: ' + error.message);
+                return;
+            }
+            for (const banner of banners) {
+                const key = uri + '\n' + banner.provider + '\n' + banner.text;
+                if (shownBanners.has(key)) {
+                    continue;
+                }
+                shownBanners.add(key);
+                const show = banner.kind === 'error' ? vscode.window.showErrorMessage
+                    : banner.kind === 'warning' ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+                show(document.uri.path.split('/').pop() + ': ' + banner.text, ...banner.actions).then(async chosen => {
+                    const action = chosen ? banner.actions.indexOf(chosen) : -1;
+                    if (action < 0) {
+                        return;
+                    }
+                    try {
+                        await request('consulo/banner/action', { uri, provider: banner.provider, action });
+                    }
+                    catch (error) {
+                        log('banner action failed: ' + error.message);
+                    }
+                });
+            }
+        };
+        context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor => showBanners(editor)));
+        context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(document => {
+            const uri = document.uri.toString();
+            if (bannerFiles.delete(uri)) {
+                request('consulo/banners/close', { uri }).catch(() => {});
+            }
+        }));
+        showBanners(vscode.window.activeTextEditor);
+    }
+
     if (result.capabilities.inlayHintProvider) {
         context.subscriptions.push(vscode.languages.registerInlayHintsProvider(SELECTOR, {
             onDidChangeInlayHints: inlayHintsChanged.event,
