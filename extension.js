@@ -580,6 +580,36 @@ async function activate(context) {
         }));
     }
 
+    if (result.capabilities.callHierarchyProvider) {
+        // the Call Hierarchy of Consulo, a level at a time; an item keeps what the server gave, to ask its next level by
+        const toItem = item => {
+            const hierarchyItem = new vscode.CallHierarchyItem(Math.max(0, item.kind - 1), item.name, item.detail || '',
+                vscode.Uri.parse(item.uri), toRange(item.range), toRange(item.selectionRange));
+            hierarchyItem.consulo = item;
+            return hierarchyItem;
+        };
+        context.subscriptions.push(vscode.languages.registerCallHierarchyProvider(SELECTOR, {
+            async prepareCallHierarchy(document, position) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const items = await request('textDocument/prepareCallHierarchy', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character }
+                });
+                return (items || []).map(toItem);
+            },
+            async provideCallHierarchyIncomingCalls(item) {
+                const calls = await request('callHierarchy/incomingCalls', { item: item.consulo });
+                return (calls || []).map(call => new vscode.CallHierarchyIncomingCall(toItem(call.from), (call.fromRanges || []).map(toRange)));
+            },
+            async provideCallHierarchyOutgoingCalls(item) {
+                const calls = await request('callHierarchy/outgoingCalls', { item: item.consulo });
+                return (calls || []).map(call => new vscode.CallHierarchyOutgoingCall(toItem(call.to), (call.fromRanges || []).map(toRange)));
+            }
+        }));
+    }
+
     if (result.capabilities.colorProvider) {
         // the colour swatches of Consulo's gutter, inline; a colour picked is written the way the code spells it
         const fromColor = color => ({ red: color.red, green: color.green, blue: color.blue, alpha: color.alpha });
