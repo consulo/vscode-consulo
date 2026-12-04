@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   release:
@@ -55,3 +56,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: gh release create "$TAG" *.vsix --title "$TAG" --verify-tag --generate-notes
+
+      - name: Start publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          REF: ${{ github.ref_name }}
+        run: gh workflow run publish.yml --ref "$REF" -f tag="$TAG"
