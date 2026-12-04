@@ -540,6 +540,34 @@ async function activate(context) {
         }));
     }
 
+    if (result.capabilities.typeHierarchyProvider) {
+        // the Type Hierarchy of Consulo, a level at a time; an item keeps what the server gave, to ask its next level by
+        const toItem = item => {
+            const hierarchyItem = new vscode.TypeHierarchyItem(Math.max(0, item.kind - 1), item.name, item.detail || '',
+                vscode.Uri.parse(item.uri), toRange(item.range), toRange(item.selectionRange));
+            hierarchyItem.consulo = item;
+            return hierarchyItem;
+        };
+        const level = method => async item => {
+            const items = await request(method, { item: item.consulo });
+            return (items || []).map(toItem);
+        };
+        context.subscriptions.push(vscode.languages.registerTypeHierarchyProvider(SELECTOR, {
+            async prepareTypeHierarchy(document, position) {
+                if (!isOurs(document)) {
+                    return [];
+                }
+                const items = await request('textDocument/prepareTypeHierarchy', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character }
+                });
+                return (items || []).map(toItem);
+            },
+            provideTypeHierarchySupertypes: level('typeHierarchy/supertypes'),
+            provideTypeHierarchySubtypes: level('typeHierarchy/subtypes')
+        }));
+    }
+
     if (result.capabilities.colorProvider) {
         // the colour swatches of Consulo's gutter, inline; a colour picked is written the way the code spells it
         const fromColor = color => ({ red: color.red, green: color.green, blue: color.blue, alpha: color.alpha });
