@@ -5,14 +5,19 @@ refactorings, build and run, and its plugins, in the editor.
 
 ## Install
 
-Download `consulo-lsp-server-<version>.vsix` from the
-[releases](https://github.com/consulo/vscode-consulo/releases) and install it:
+Search for *Consulo LSP Server* in the Extensions view, or install it from the command line:
 
 ```bash
-code --install-extension consulo-lsp-server-<version>.vsix
+code --install-extension consulo.consulo-lsp-server
 ```
 
-(`codium --install-extension …` for VSCodium, or *Extensions: Install from VSIX…* in the command palette.)
+- VS Code: [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=consulo.consulo-lsp-server)
+- VSCodium and other editors on Open VSX: [Open VSX Registry](https://open-vsx.org/extension/consulo/consulo-lsp-server)
+  (`codium --install-extension consulo.consulo-lsp-server`)
+
+Or download `consulo-lsp-server-<version>.vsix` from the
+[releases](https://github.com/consulo/vscode-consulo/releases) and install it with
+`code --install-extension consulo-lsp-server-<version>.vsix` (or *Extensions: Install from VSIX…* in the command palette).
 
 On the first start the extension tells what it takes over - Consulo works on every file of the workspace, next to the
 other extensions - and offers to limit it to some languages.
@@ -70,8 +75,9 @@ Commands: *Consulo: Restart Server*, *Consulo: Check for Updates*, *Consulo: Sel
 npm run package
 ```
 
-writes `consulo-lsp-server-<version>.vsix`. A tag `v<version>` (the version of `package.json`) builds it on GitHub and
-publishes it as a release.
+writes `consulo-lsp-server-<version>.vsix`. The *Release* workflow builds it on GitHub, tags `v<version>` (the version of
+`package.json`), publishes it as a release and starts the *Publish* workflow, which uploads it to the Visual Studio
+Marketplace and Open VSX with trusted publishing.
 
 ## License
 
