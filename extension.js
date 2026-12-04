@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const languages = require('./languages');
 const icons = require('./icons');
+const lineMarkers = require('./lineMarkers');
 const structure = require('./structure');
 const progress = require('./progress');
 const run = require('./run');
@@ -94,6 +95,8 @@ let diagnostics;
 const tokensChanged = new vscode.EventEmitter();
 const inlayHintsChanged = new vscode.EventEmitter();
 const codeLensesChanged = new vscode.EventEmitter();
+// the gutter icons are drawn again whenever the lenses are: once the analysis of the server finished
+let refreshLineMarkers = () => {};
 
 function onServerNotification(message) {
     if (message.method === 'window/showMessage') {
@@ -185,6 +188,7 @@ async function onServerRequest(message) {
     }
     if (message.method === 'workspace/codeLens/refresh') {
         codeLensesChanged.fire();
+        refreshLineMarkers();
         write({ jsonrpc: '2.0', id: message.id, result: null });
         return;
     }
@@ -276,16 +280,18 @@ async function startServer(context, configuration) {
 
     const args = [
         ...configuration.get('server.vmOptions', []),
-        '--add-opens=java.base/java.lang=ALL-UNNAMED',
+        '--add-opens=java.base/java.lang=consulo.container.api',
         '-Dfile.encoding=UTF-8',
-        '-classpath', path.join(home, 'boot', '*'),
+        // the boot jars are modules, as when Consulo itself starts
+        '-p', path.join(home, 'boot'),
+        '-Dconsulo.module.path.boot=true',
         '-Dconsulo.home.path=' + home,
         '-Dconsulo.config.path=' + configPath,
         '-Dconsulo.system.path=' + systemPath,
         '-Dconsulo.plugins.paths=' + [path.join(home, 'plugins'), path.join(configPath, 'plugins')].join(separator),
         '-Dconsulo.install.plugins.path=' + path.join(configPath, 'plugins'),
         '-Djava.io.tmpdir=' + path.join(systemPath, 'tmp'),
-        'consulo.lsp.boot.main.Main',
+        '-m', 'consulo.lsp.bootstrap/consulo.lsp.boot.main.Main',
         '--stdio'
     ];
 
@@ -553,6 +559,26 @@ async function activate(context) {
         }));
     }
 
+    // Go to Symbol in Workspace: what Go to Class and Go to Symbol of Consulo find
+    if (result.capabilities.workspaceSymbolProvider) {
+        context.subscriptions.push(vscode.languages.registerWorkspaceSymbolProvider({
+            async provideWorkspaceSymbols(query) {
+                if (!query) {
+                    return [];
+                }
+                const symbols = await request('workspace/symbol', { query });
+                log('workspaceSymbol ' + query + ' -> ' + (symbols || []).length);
+                // the SymbolKind of the protocol counts from 1, the one of the editor from 0
+                return (symbols || []).map(symbol => new vscode.SymbolInformation(
+                    symbol.name,
+                    Math.max(0, symbol.kind - 1),
+                    symbol.containerName || '',
+                    toLocation(symbol.location)
+                ));
+            }
+        }));
+    }
+
     // files which are not on disk as such, a class of a library for one: Consulo gives their text
     context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('consulo-vfs', {
         async provideTextDocumentContent(uri) {
@@ -689,6 +715,8 @@ async function activate(context) {
         const locations = await findReferences(uri, start, false);
         await vscode.commands.executeCommand('editor.action.showReferences', uri, start, locations);
     }));
+
+    refreshLineMarkers = lineMarkers.register(context, request, log, isOurs);
 
     if (result.capabilities.codeLensProvider) {
         context.subscriptions.push(vscode.languages.registerCodeLensProvider(SELECTOR, {
