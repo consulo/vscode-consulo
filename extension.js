@@ -250,6 +250,16 @@ async function onServerRequest(message) {
         write({ jsonrpc: '2.0', id: message.id, result: (picked || []).map(uri => uri.fsPath) });
         return;
     }
+    if (message.method === 'consulo/notification') {
+        // a notification of Consulo with buttons: shown like the editor's own, without blocking - it is answered once
+        // a button is clicked, with null when it is closed
+        const params = message.params || {};
+        const show = params.type === 1 ? vscode.window.showErrorMessage
+            : params.type === 2 ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+        const chosen = await show('Consulo: ' + params.message, ...(params.buttons || []));
+        write({ jsonrpc: '2.0', id: message.id, result: chosen || null });
+        return;
+    }
     if (message.method === 'window/showMessageRequest') {
         const params = message.params;
         const titles = (params.actions || []).map(action => action.title);
