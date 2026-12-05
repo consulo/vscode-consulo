@@ -88,11 +88,33 @@ function register(context, request, log) {
     // offered in the Run and Debug view and the F5 picker whatever the language of the file, so that a file the
     // editor gives another language than the Consulo ones can be run too
     context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider(TYPE, {
-        provideDebugConfigurations() {
-            if (!vscode.window.activeTextEditor) {
+        async provideDebugConfigurations(folder) {
+            // asked for each workspace folder and once more for none: in a window with folders that once would show
+            // every configuration a second time
+            if (!folder && (vscode.workspace.workspaceFolders || []).length > 0) {
                 return [];
             }
-            return [{ type: TYPE, request: 'launch', name: 'Consulo: debug what is at the caret', atCaret: true }];
+            const configurations = [];
+            // the run configurations of the project, the selected one first, each run or debugged by its name
+            try {
+                const listed = await request('consulo/runConfigurations', { uri: folder ? folder.uri.toString() : null }) || [];
+                listed.sort((a, b) => (b.selected ? 1 : 0) - (a.selected ? 1 : 0));
+                for (const configuration of listed) {
+                    // the executors are known by the ids of their tool windows: Run and Debug
+                    const executors = configuration.executors || [];
+                    if (!executors.includes('Run') && !executors.includes('Debug')) {
+                        continue;
+                    }
+                    configurations.push({ type: TYPE, request: 'launch', name: configuration.name, configuration: configuration.name });
+                }
+            }
+            catch (error) {
+                log('run configurations: ' + error.message);
+            }
+            if (vscode.window.activeTextEditor) {
+                configurations.push({ type: TYPE, request: 'launch', name: 'Consulo: debug what is at the caret', atCaret: true });
+            }
+            return configurations;
         }
     }, vscode.DebugConfigurationProviderTriggerKind.Dynamic));
 
