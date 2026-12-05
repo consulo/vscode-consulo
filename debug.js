@@ -1,4 +1,5 @@
 const vscode = require('vscode');
+const path = require('path');
 
 const TYPE = 'consulo';
 
@@ -82,39 +83,29 @@ function register(context, request, log) {
                 };
             }
             return configuration;
+        },
+
+        // the place an entry runs from is written with the editor's variables: once they are put in, it is told as a uri
+        resolveDebugConfigurationWithSubstitutedVariables(folder, configuration) {
+            if (configuration.at && configuration.at.file && !configuration.at.uri) {
+                configuration.at = { ...configuration.at, uri: vscode.Uri.file(configuration.at.file).toString() };
+            }
+            return configuration;
         }
     }));
 
-    // offered in the Run and Debug view and the F5 picker whatever the language of the file, so that a file the
-    // editor gives another language than the Consulo ones can be run too
+    // offered in the Run and Debug view and the F5 picker whatever the language of the file, so that a file the editor gives
+    // another language than the Consulo ones can be debugged too; the runs themselves are the entries of launch.json
     context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider(TYPE, {
-        async provideDebugConfigurations(folder) {
-            // asked for each workspace folder and once more for none: in a window with folders that once would show
-            // every configuration a second time
+        provideDebugConfigurations(folder) {
+            // asked for each workspace folder and once more for none: in a window with folders that once would show it twice
             if (!folder && (vscode.workspace.workspaceFolders || []).length > 0) {
                 return [];
             }
-            const configurations = [];
-            // the run configurations of the project, the selected one first, each run or debugged by its name
-            try {
-                const listed = await request('consulo/runConfigurations', { uri: folder ? folder.uri.toString() : null }) || [];
-                listed.sort((a, b) => (b.selected ? 1 : 0) - (a.selected ? 1 : 0));
-                for (const configuration of listed) {
-                    // the executors are known by the ids of their tool windows: Run and Debug
-                    const executors = configuration.executors || [];
-                    if (!executors.includes('Run') && !executors.includes('Debug')) {
-                        continue;
-                    }
-                    configurations.push({ type: TYPE, request: 'launch', name: configuration.name, configuration: configuration.name });
-                }
+            if (!vscode.window.activeTextEditor) {
+                return [];
             }
-            catch (error) {
-                log('run configurations: ' + error.message);
-            }
-            if (vscode.window.activeTextEditor) {
-                configurations.push({ type: TYPE, request: 'launch', name: 'Consulo: debug what is at the caret', atCaret: true });
-            }
-            return configurations;
+            return [{ type: TYPE, request: 'launch', name: 'Consulo: debug what is at the caret', atCaret: true }];
         }
     }, vscode.DebugConfigurationProviderTriggerKind.Dynamic));
 
@@ -171,4 +162,57 @@ function register(context, request, log) {
     };
 }
 
-module.exports = { register };
+/**
+ * Keeps a run of Consulo among the launches of the folder the document is in: the server tells the entry of what ran from a
+ * place of a document, and it goes into launch.json - in place of an entry of the same name - to be changed and run again.
+ */
+async function remember(params, log) {
+    const entry = params.entry;
+    if (!entry || !entry.name) {
+        return;
+    }
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(params.uri));
+    if (!folder) {
+        log('launch: ' + entry.name + ' is not in a workspace folder, not kept');
+        return;
+    }
+    // a place of a document is kept relative to the folder, as the editor's variables write it, so the entry moves with it
+    if (entry.at && entry.at.uri) {
+        const file = vscode.Uri.parse(entry.at.uri);
+        const relative = path.relative(folder.uri.fsPath, file.fsPath);
+        if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
+            entry.at = { file: '${workspaceFolder}/' + relative.split(path.sep).join('/'), line: entry.at.line, character: entry.at.character };
+        }
+    }
+
+    // the launch configuration of a folder is only written into a launch.json which exists: an empty one is made first
+    const launchFile = vscode.Uri.joinPath(folder.uri, '.vscode', 'launch.json');
+    try {
+        await vscode.workspace.fs.stat(launchFile);
+    }
+    catch (error) {
+        await vscode.workspace.fs.writeFile(launchFile, Buffer.from('{\n  "version": "0.2.0",\n  "configurations": []\n}\n', 'utf8'));
+    }
+
+    const launch = vscode.workspace.getConfiguration('launch', folder.uri);
+    const configurations = (launch.get('configurations') || []).slice();
+    const index = configurations.findIndex(configuration => configuration && configuration.type === TYPE && configuration.name === entry.name);
+    if (index >= 0) {
+        if (JSON.stringify(configurations[index]) === JSON.stringify(entry)) {
+            return;
+        }
+        configurations[index] = entry;
+    }
+    else {
+        configurations.push(entry);
+    }
+    try {
+        await launch.update('configurations', configurations, vscode.ConfigurationTarget.WorkspaceFolder);
+        log('launch: kept ' + entry.name);
+    }
+    catch (error) {
+        log('launch: ' + entry.name + ' not kept: ' + error.message);
+    }
+}
+
+module.exports = { register, remember };

@@ -171,6 +171,10 @@ function onServerNotification(message) {
         onTestEvent(message.params);
         return;
     }
+    if (message.method === 'consulo/launch/remember') {
+        debug.remember(message.params, log);
+        return;
+    }
     if (message.method === 'consulo/showDocument') {
         // the server navigated somewhere - a gutter icon's target, a declaration a quick fix created: it is shown here
         const params = message.params;

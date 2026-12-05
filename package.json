@@ -251,34 +251,52 @@
         "configurationAttributes": {
           "launch": {
             "properties": {
-              "configuration": {
+              "runType": {
                 "type": "string",
-                "description": "The name of a run configuration of the project to debug."
+                "description": "The id of the Consulo run type, as #org.jetbrains.idea.devkit.run.PluginConfigurationType or Application."
               },
-              "uri": {
+              "factory": {
                 "type": "string",
-                "description": "With line and character: debug what the run marker at that place runs."
+                "description": "The factory of the run type, for a type with more than one."
               },
-              "line": {
-                "type": "number",
-                "description": "The line of the run marker, from 0."
+              "options": {
+                "type": "object",
+                "description": "The options of the run type, as its options class names them."
               },
-              "character": {
-                "type": "number",
-                "description": "The character of the run marker, from 0."
+              "beforeRun": {
+                "type": "array",
+                "description": "The steps before the run: their id and state.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string" },
+                    "state": { "type": "object" }
+                  }
+                }
+              },
+              "at": {
+                "type": "object",
+                "description": "For a run type whose options Consulo does not keep as JSON: run what the run marker at this place of a document runs.",
+                "properties": {
+                  "file": { "type": "string", "description": "The document, as ${workspaceFolder}/src/... ." },
+                  "uri": { "type": "string" },
+                  "line": { "type": "number", "description": "From 0." },
+                  "character": { "type": "number", "description": "From 0." }
+                }
               }
             }
           }
         },
         "configurationSnippets": [
           {
-            "label": "Consulo: Debug a run configuration",
-            "description": "Debug a run configuration of the Consulo project",
+            "label": "Consulo: Run a run type",
+            "description": "A launch of a Consulo run type with its options",
             "body": {
               "type": "consulo",
               "request": "launch",
-              "name": "Debug ${1:name}",
-              "configuration": "${1:name}"
+              "name": "${1:name}",
+              "runType": "${2:Application}",
+              "options": {}
             }
           }
         ]
