@@ -12,6 +12,7 @@ const run = require('./run');
 const plugins = require('./plugins');
 const templates = require('./templates');
 const buildOutput = require('./buildOutput');
+const tests = require('./tests');
 const jdk = require('./jdk');
 const server = require('./server');
 const debug = require('./debug');
@@ -119,6 +120,9 @@ let updateSettings = () => {};
 let pluginsView;
 // takes the build and sync events of the server
 let onBuildEvent = () => {};
+let onTestEvent = () => {};
+let lastRunName;
+let onRunStarted = () => {};
 
 function onServerNotification(message) {
     if (message.method === 'window/showMessage') {
@@ -157,7 +161,12 @@ function onServerNotification(message) {
         }
         return;
     }
+    if (message.method === 'consulo/test/event') {
+        onTestEvent(message.params);
+        return;
+    }
     if (message.method === 'consulo/run/started') {
+        lastRunName = message.params.name;
         run.started(message.params, notify);
         return;
     }
@@ -491,7 +500,7 @@ async function activate(context) {
         debugBridge = debug.register(context, request, log);
     }
     if (methods.has('consulo/runFromContext')) {
-        run.registerRun(context, request, notify, log);
+        run.registerRun(context, request, notify, log, (name, uri, position) => onRunStarted(name, uri, position));
     }
     if (methods.has('consulo/updates/setChannel')) {
         const setChannel = () => request('consulo/updates/setChannel', { channel: vscode.workspace.getConfiguration('consulo').get('server.channel', 'release') })
@@ -1022,6 +1031,9 @@ async function activate(context) {
     refreshLineMarkers = lineMarkers.register(context, request, log, isOurs);
     updateSettings = settings.register(context, request, log);
     onBuildEvent = buildOutput.register(context);
+    const testViews = tests.register(context, request, notify, () => lastRunName);
+    onTestEvent = testViews.onEvent;
+    onRunStarted = testViews.onRunStarted;
 
     if (result.capabilities.codeLensProvider) {
         context.subscriptions.push(vscode.languages.registerCodeLensProvider(SELECTOR, {

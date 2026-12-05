@@ -94,11 +94,15 @@ function registerBuild(context, request, log) {
     }));
 }
 
-function registerRun(context, request, notify, log) {
+/**
+ * @param onStarted told each run started from a place - its name, and the document and position it was started from
+ */
+function registerRun(context, request, notify, log, onStarted) {
     context.subscriptions.push(vscode.commands.registerCommand('consulo.run', async (uri, position) => {
         try {
             const started = await request('consulo/runFromContext', { textDocument: { uri }, position });
             log('run ' + started.name + ' -> ' + started.id);
+            onStarted(started.name, uri, position);
         }
         catch (error) {
             vscode.window.showErrorMessage('Consulo: ' + error.message);
