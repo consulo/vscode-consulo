@@ -15,7 +15,8 @@
   },
   "main": "./extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onFileSystem:consulo-schema"
   ],
   "contributes": {
     "configuration": {
@@ -244,6 +245,12 @@
         }
       ]
     },
+    "jsonValidation": [
+      {
+        "fileMatch": "/.vscode/launch.json",
+        "url": "consulo-schema:/launch.json"
+      }
+    ],
     "debuggers": [
       {
         "type": "consulo",
@@ -262,6 +269,10 @@
               "options": {
                 "type": "object",
                 "description": "The options of the run type, as its options class names them."
+              },
+              "fragments": {
+                "type": "object",
+                "description": "The parts of the run type set apart from its options, by their id: program parameters, environment, module and the like."
               },
               "beforeRun": {
                 "type": "array",

@@ -509,6 +509,8 @@ async function showActions(methods) {
 }
 
 async function activate(context) {
+    // before anything waits on the server: the editor asks for the schema of launch.json as soon as the file is open
+    debug.registerSchemaProvider(context);
     channel = vscode.window.createOutputChannel('Consulo');
     diagnostics = vscode.languages.createDiagnosticCollection('consulo');
     context.subscriptions.push(diagnostics);
@@ -562,6 +564,9 @@ async function activate(context) {
     }
     if (methods.has('consulo/dap')) {
         debugBridge = debug.register(context, request, log);
+    }
+    if (methods.has('consulo/launch/schema')) {
+        debug.registerSchema(context, request, log);
     }
     if (methods.has('consulo/runFromContext')) {
         run.registerRun(context, request, notify, log, (name, uri, position) => onRunStarted(name, uri, position));

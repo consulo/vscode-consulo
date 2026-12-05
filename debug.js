@@ -139,6 +139,11 @@ function register(context, request, log) {
 
     context.subscriptions.push(vscode.commands.registerCommand('consulo.debug', (uri, position, name) => {
         const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(uri));
+        // the launch kept under the name, as it may be changed there, rather than a run made from the place again
+        const kept = findEntry(uri, name);
+        if (kept) {
+            return vscode.debug.startDebugging(folder, kept.entry);
+        }
         return vscode.debug.startDebugging(folder, {
             type: TYPE,
             request: 'launch',
@@ -215,4 +220,59 @@ async function remember(params, log) {
     }
 }
 
-module.exports = { register, remember };
+/**
+ * @returns the launch of Consulo kept under the name in the folder of the document, and the folder - or undefined
+ */
+function findEntry(uri, name) {
+    if (!name) {
+        return undefined;
+    }
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(uri));
+    if (!folder) {
+        return undefined;
+    }
+    const configurations = vscode.workspace.getConfiguration('launch', folder.uri).get('configurations') || [];
+    const entry = configurations.find(configuration => configuration && configuration.type === TYPE && configuration.name === name);
+    return entry ? { entry, folder } : undefined;
+}
+
+/**
+ * @returns the launch as the server takes it outside a debug session: its place with the folder put in, told as a uri
+ */
+function resolveEntry(entry, folder) {
+    if (!entry.at || !entry.at.file || entry.at.uri) {
+        return entry;
+    }
+    const file = entry.at.file.split('${workspaceFolder}').join(folder.uri.fsPath);
+    return { ...entry, at: { ...entry.at, uri: vscode.Uri.file(file).toString() } };
+}
+
+/**
+ * The schema of the launches of Consulo, which the server makes from its run types: what an entry may hold under options and
+ * fragments depends on its runType. Served as a document of its own, which launch.json is checked against next to the
+ * editor's own schema of launches - from the start of the extension, as the editor asks for it as soon as launch.json is
+ * open, and filled once the server told it.
+ */
+const schemaChanged = new vscode.EventEmitter();
+const SCHEMA_URI = vscode.Uri.parse('consulo-schema:/launch.json');
+let schemaText = '{}';
+
+function registerSchemaProvider(context) {
+    context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('consulo-schema', {
+        onDidChange: schemaChanged.event,
+        provideTextDocumentContent: () => schemaText
+    }));
+}
+
+function registerSchema(context, request, log) {
+    const folder = (vscode.workspace.workspaceFolders || [])[0];
+    request('consulo/launch/schema', { uri: folder ? folder.uri.toString() : null }).then(result => {
+        if (result) {
+            schemaText = JSON.stringify(result);
+            schemaChanged.fire(SCHEMA_URI);
+            log('launch schema: ' + ((((result.properties || {}).configurations || {}).items || {}).allOf || []).length + ' rules');
+        }
+    }, error => log('launch schema: ' + error.message));
+}
+
+module.exports = { register, remember, findEntry, resolveEntry, registerSchemaProvider, registerSchema };

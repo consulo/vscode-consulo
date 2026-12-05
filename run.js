@@ -1,4 +1,5 @@
 const vscode = require('vscode');
+const debug = require('./debug');
 const buildOutput = require('./buildOutput');
 
 /**
@@ -98,9 +99,13 @@ function registerBuild(context, request, log) {
  * @param onStarted told each run started from a place - its name, and the document and position it was started from
  */
 function registerRun(context, request, notify, log, onStarted) {
-    context.subscriptions.push(vscode.commands.registerCommand('consulo.run', async (uri, position) => {
+    context.subscriptions.push(vscode.commands.registerCommand('consulo.run', async (uri, position, name) => {
         try {
-            const started = await request('consulo/runFromContext', { textDocument: { uri }, position });
+            // the launch kept under the name, as it may be changed there, rather than a run made from the place again
+            const kept = debug.findEntry(uri, name);
+            const started = kept
+                ? await request('consulo/runLaunch', { uri, launch: debug.resolveEntry(kept.entry, kept.folder) })
+                : await request('consulo/runFromContext', { textDocument: { uri }, position });
             log('run ' + started.name + ' -> ' + started.id);
             onStarted(started.name, uri, position);
         }
