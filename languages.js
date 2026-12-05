@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const iconFont = require('./iconFont');
+const { codiconOf } = require('./icons');
 
 const GENERATED_NAME = 'consulo-languages';
 const GENERATED_PUBLISHER = 'consulo';
@@ -11,7 +12,7 @@ const FONT_ID = 'consulo-icons';
 const STRIKES = [16, 32];
 const PORTION = 200;
 const MAX_GLYPHS = 6000;
-const GENERATOR_VERSION = 4;
+const GENERATOR_VERSION = 5;
 const THEMES = [
     { id: 'consulo-icons-dark', label: 'Consulo Icons (Dark)', dark: true },
     { id: 'consulo-icons-light', label: 'Consulo Icons (Light)', dark: false }
@@ -93,7 +94,59 @@ function zip(entries) {
     return Buffer.concat([...parts, ...central, end]);
 }
 
+/**
+ * The file types of Consulo that are languages the editor knows, by the id or name of the file type: they keep the
+ * editor's language id, so that what the editor and its other extensions have for the language - the icon of the file
+ * icon theme above all - stays theirs.
+ */
+const EDITOR_LANGUAGES = {
+    'java': 'java',
+    'c#': 'csharp',
+    'xml': 'xml',
+    'properties': 'properties',
+    'json': 'json',
+    'json-lines': 'jsonl',
+    'javascript': 'javascript',
+    'typescript': 'typescript',
+    'jsx': 'javascriptreact',
+    'css': 'css',
+    'scss': 'scss',
+    'less': 'less',
+    'html': 'html',
+    'markdown': 'markdown',
+    'groovy': 'groovy',
+    'rust': 'rust',
+    'kotlin': 'kotlin',
+    'plain_text': 'plaintext',
+    'patch': 'diff',
+    'ignorelang file': 'ignore',
+    'python': 'python',
+    'go': 'go',
+    'php': 'php',
+    'ruby': 'ruby',
+    'yaml': 'yaml',
+    'sql': 'sql',
+    'dockerfile': 'dockerfile',
+    'makefile': 'makefile',
+    'shell script': 'shellscript',
+    'bash': 'shellscript',
+    'batch': 'bat',
+    'lua': 'lua',
+    'perl5': 'perl',
+    'dart': 'dart',
+    'haskell': 'haskell',
+    'c': 'c',
+    'c++': 'cpp',
+    'f#': 'fsharp',
+    'powershell': 'powershell',
+    'vue': 'vue'
+};
+
 function languageId(fileType) {
+    const known = EDITOR_LANGUAGES[fileType.id.toLowerCase()] || EDITOR_LANGUAGES[fileType.name.toLowerCase()];
+    if (known) {
+        return known;
+    }
     return 'consulo-' + fileType.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
@@ -113,7 +166,8 @@ function iconName(key) {
  */
 function buildIconTheme(theme, icons, entries) {
     const scheme = theme.dark ? 'dark' : 'light';
-    const keys = icons.keys.filter(key => {
+    // an icon the editor has itself is drawn with it, so only the server's own icons are put into the font
+    const keys = icons.keys.filter(key => !icons.codicons.has(key)).filter(key => {
         const picture = icons.pictures.get(key);
         return picture && STRIKES.every(size => picture[size] && picture[size][scheme]);
     }).slice(0, MAX_GLYPHS);
@@ -134,8 +188,9 @@ function buildIconTheme(theme, icons, entries) {
     for (const key of keys) {
         iconDefinitions[icons.names.get(key)] = { fontCharacter: characters.get(key), fontId: FONT_ID };
     }
+    // a kind of symbol whose icon is one of the editor's own keeps the editor's icon for it
     for (const symbol of icons.symbols) {
-        if (characters.has(symbol.key)) {
+        if (characters.has(symbol.key) && !icons.codicons.has(symbol.key)) {
             iconDefinitions[symbol.symbol] = { fontCharacter: characters.get(symbol.key), fontId: FONT_ID };
         }
     }
@@ -172,10 +227,16 @@ function build(fileTypes, icons, hash) {
             }
         }
     }
+    // the icons the editor has itself are named too, as that icon of the editor
+    for (const [key, codicon] of icons.codicons) {
+        contributedIcons[icons.names.get(key)] = { description: 'Consulo ' + key, default: codicon };
+    }
 
     for (const fileType of fileTypes) {
         const id = languageId(fileType);
-        const language = { id, aliases: [fileType.name] };
+        // a language the editor knows only gets the files Consulo gives it: its name and its icon stay the editor's
+        const editorLanguage = !id.startsWith('consulo-');
+        const language = editorLanguage ? { id } : { id, aliases: [fileType.name] };
         if (fileType.extensions.length > 0) {
             language.extensions = fileType.extensions;
         }
@@ -188,7 +249,7 @@ function build(fileTypes, icons, hash) {
 
         const light = fileType.iconLight || fileType.iconDark;
         const dark = fileType.iconDark || fileType.iconLight;
-        if (light && dark) {
+        if (light && dark && !editorLanguage) {
             entries.push({ name: 'extension/icons/' + id + '.svg', data: Buffer.from(light, 'utf8') });
             entries.push({ name: 'extension/icons/' + id + '_dark.svg', data: Buffer.from(dark, 'utf8') });
             language.icon = { light: './icons/' + id + '.svg', dark: './icons/' + id + '_dark.svg' };
@@ -265,6 +326,26 @@ async function loadPictures(keys, request, log) {
     return pictures;
 }
 
+/**
+ * @returns the icons of the server that are the editor's own icons (codicons), each with the name of that icon - told
+ * by the data-codicon attribute the Codicons icon theme puts on its pictures
+ */
+async function loadCodicons(keys, request, log) {
+    const codicons = new Map();
+    for (let start = 0; start < keys.length; start += PORTION) {
+        const portion = keys.slice(start, start + PORTION);
+        const answer = await request('consulo/icons', { keys: portion, pngOnly: false }) || [];
+        for (const icon of answer) {
+            const codicon = codiconOf(icon.light || icon.dark);
+            if (codicon) {
+                codicons.set(icon.key, codicon);
+            }
+        }
+    }
+    log('languages: ' + codicons.size + ' of ' + keys.length + ' icons are the editor\'s own');
+    return codicons;
+}
+
 function nameIcons(keys) {
     const names = new Map();
     const used = new Set();
@@ -291,14 +372,21 @@ async function sync(context, request, log) {
 
     const symbols = await request('consulo/symbolIcons', null) || [];
     const keys = await request('consulo/iconKeys', null) || [];
-    const hash = crypto.createHash('sha1').update(JSON.stringify([GENERATOR_VERSION, fileTypes, symbols, keys])).digest('hex');
+    // the icons themselves change without their keys - another icon library, an updated plugin - which the server
+    // tells apart; a server which cannot is taken by its keys alone
+    const iconsFingerprint = await request('consulo/iconsFingerprint', null).catch(() => null);
+    const hash = crypto.createHash('sha1')
+        .update(JSON.stringify([GENERATOR_VERSION, fileTypes, symbols, keys, iconsFingerprint]))
+        .digest('hex');
     const installed = vscode.extensions.getExtension(GENERATED_ID);
     if (installed && installed.packageJSON.consuloHash === hash) {
         log('languages: ' + fileTypes.length + ' file types, ' + keys.length + ' icons, up to date');
         return;
     }
 
-    const icons = { keys, symbols, names: nameIcons(keys), pictures: await loadPictures(keys, request, log) };
+    const codicons = await loadCodicons(keys, request, log);
+    const ownKeys = keys.filter(key => !codicons.has(key));
+    const icons = { keys, symbols, codicons, names: nameIcons(keys), pictures: await loadPictures(ownKeys, request, log) };
 
     const directory = context.globalStorageUri.fsPath;
     fs.mkdirSync(directory, { recursive: true });

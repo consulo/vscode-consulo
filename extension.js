@@ -318,7 +318,7 @@ async function quickPick(params) {
 
     const items = rows.map((row, index) => row.separator
         ? { label: row.label, kind: vscode.QuickPickItemKind.Separator }
-        : { label: row.label, description: row.description, iconPath: row.icon ? icons.get(row.icon) : undefined, index });
+        : { label: row.label, description: row.description, iconPath: row.icon ? icons.iconPath(row.icon) : undefined, index });
 
     const pick = vscode.window.createQuickPick();
     pick.title = params.title;

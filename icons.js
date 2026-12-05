@@ -6,6 +6,15 @@ let directory;
 let log = () => {};
 const known = new Map();
 
+/**
+ * @returns the name of the editor's own icon (a codicon) an icon of the server is drawn as, from the data-codicon
+ * attribute the Codicons icon theme puts on its pictures, or undefined for an icon of the server's own
+ */
+function codiconOf(svg) {
+    const match = /^<svg\b[^>]*\bdata-codicon="([A-Za-z0-9-]+)"/.exec(svg || '');
+    return match ? match[1] : undefined;
+}
+
 function fileName(key, dark) {
     return key.replace(/[^A-Za-z0-9._-]+/g, '_') + (dark ? '_dark' : '') + '.svg';
 }
@@ -29,7 +38,7 @@ async function resolve(keys, request) {
         const light = path.join(directory, fileName(key, false));
         const dark = path.join(directory, fileName(key, true));
         if (fs.existsSync(light) && fs.existsSync(dark)) {
-            known.set(key, { light: vscode.Uri.file(light), dark: vscode.Uri.file(dark) });
+            known.set(key, { light: vscode.Uri.file(light), dark: vscode.Uri.file(dark), codicon: codiconOf(fs.readFileSync(light, 'utf8')) });
         }
         else {
             missing.push(key);
@@ -52,7 +61,7 @@ async function resolve(keys, request) {
         const darkFile = path.join(directory, fileName(icon.key, true));
         fs.writeFileSync(lightFile, light);
         fs.writeFileSync(darkFile, dark);
-        known.set(icon.key, { light: vscode.Uri.file(lightFile), dark: vscode.Uri.file(darkFile) });
+        known.set(icon.key, { light: vscode.Uri.file(lightFile), dark: vscode.Uri.file(darkFile), codicon: codiconOf(light) });
     }
     log('icons: fetched ' + missing.length + ' -> ' + missing.join(', '));
 }
@@ -64,4 +73,16 @@ function get(key) {
     return known.get(key) || undefined;
 }
 
-module.exports = { init, resolve, get };
+/**
+ * @returns what an icon resolved earlier is drawn with where the editor takes a ThemeIcon too: the editor's own icon when
+ * the server's is one of them, else its light and dark files; or undefined
+ */
+function iconPath(key) {
+    const icon = known.get(key);
+    if (!icon) {
+        return undefined;
+    }
+    return icon.codicon ? new vscode.ThemeIcon(icon.codicon) : { light: icon.light, dark: icon.dark };
+}
+
+module.exports = { init, resolve, get, iconPath, codiconOf };
