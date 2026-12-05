@@ -171,6 +171,18 @@ function onServerNotification(message) {
         onTestEvent(message.params);
         return;
     }
+    if (message.method === 'consulo/showDocument') {
+        // the server navigated somewhere - a gutter icon's target, a declaration a quick fix created: it is shown here
+        const params = message.params;
+        const options = {};
+        if (params.position) {
+            const position = new vscode.Position(params.position.line, params.position.character);
+            options.selection = new vscode.Range(position, position);
+        }
+        vscode.window.showTextDocument(vscode.Uri.parse(params.uri), options)
+            .then(undefined, error => log('showDocument: ' + error.message));
+        return;
+    }
     if (message.method === 'consulo/run/started') {
         lastRunName = message.params.name;
         run.started(message.params, notify);
@@ -1079,7 +1091,7 @@ async function activate(context) {
         await vscode.commands.executeCommand('editor.action.showReferences', uri, start, locations);
     }));
 
-    refreshLineMarkers = lineMarkers.register(context, request, log, isOurs);
+    refreshLineMarkers = lineMarkers.register(context, request, log, isOurs, SELECTOR);
     updateSettings = settings.register(context, request, log);
     onBuildEvent = buildOutput.register(context);
     const testViews = tests.register(context, request, notify, () => lastRunName);
