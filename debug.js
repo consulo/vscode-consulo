@@ -96,6 +96,34 @@ function register(context, request, log) {
         }
     }, vscode.DebugConfigurationProviderTriggerKind.Dynamic));
 
+    // the values of the variables next to the code while stopped, as the debugger of Consulo puts them: each on the line
+    // of its variable
+    context.subscriptions.push(vscode.languages.registerInlineValuesProvider({ scheme: 'file' }, {
+        async provideInlineValues(document, viewport, inlineContext) {
+            const session = vscode.debug.activeDebugSession;
+            if (!session || session.type !== TYPE) {
+                return [];
+            }
+            let body;
+            try {
+                body = await session.customRequest('inlineValues', { frameId: inlineContext.frameId });
+            }
+            catch (error) {
+                log('inline values: ' + error.message);
+                return [];
+            }
+            const values = [];
+            for (const value of (body && body.values) || []) {
+                if (value.line < viewport.start.line || value.line > viewport.end.line || value.line >= document.lineCount) {
+                    continue;
+                }
+                const end = document.lineAt(value.line).range.end;
+                values.push(new vscode.InlineValueText(new vscode.Range(end, end), value.name + ' = ' + value.value));
+            }
+            return values;
+        }
+    }));
+
     context.subscriptions.push(vscode.commands.registerCommand('consulo.debug', (uri, position, name) => {
         const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(uri));
         return vscode.debug.startDebugging(folder, {
