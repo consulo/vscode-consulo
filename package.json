@@ -188,6 +188,11 @@
         "category": "Consulo"
       },
       {
+        "command": "consulo.showActions",
+        "title": "Show Actions",
+        "category": "Consulo"
+      },
+      {
         "command": "consulo.configureSdks",
         "title": "Configure SDKs",
         "category": "Consulo"

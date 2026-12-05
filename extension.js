@@ -21,6 +21,12 @@ const scope = require('./scope');
 let connection;
 let debugBridge;
 let serverProcess;
+// set while the extension itself stops the server, so its exit is not taken for a crash
+let stopping = false;
+let statusItem;
+// the automatic restart after a crash happens once in this many milliseconds, so a server which dies on start does not loop
+const AUTO_RESTART_INTERVAL = 3 * 60 * 1000;
+const LAST_AUTO_RESTART_KEY = 'consulo.server.lastAutoRestart';
 let buffer = Buffer.alloc(0);
 let nextId = 1;
 const pending = new Map();
@@ -423,9 +429,12 @@ async function startServer(context, configuration) {
         log('server failed to start: ' + error.message);
         vscode.window.showErrorMessage('Consulo: the server failed to start: ' + error.message);
     });
-    serverProcess.on('exit', code => {
-        log('server exited with ' + code);
+    serverProcess.on('exit', (code, signal) => {
+        log('server exited with ' + (code !== null ? code : signal));
         serverProcess = undefined;
+        if (!stopping) {
+            serverStopped(context, code !== null ? 'exit code ' + code : signal);
+        }
     });
     connection = { write: data => serverProcess && serverProcess.stdin.write(data), end: () => serverProcess && serverProcess.stdin.end() };
     return true;
@@ -446,6 +455,43 @@ async function reloadProjects() {
     }
 }
 
+/**
+ * The actions of the Consulo status bar item: the commands of the extension the connected server supports.
+ */
+async function showActions(methods) {
+    const registered = new Set(await vscode.commands.getCommands(true));
+    const project = [
+        { label: '$(gear) Configure SDKs', command: 'consulo.configureSdks' },
+        { label: '$(sync) Reload Projects', command: 'consulo.reloadProjects', available: methods.has('consulo/projects/reload') },
+        { label: '$(extensions) Plugins', command: 'workbench.view.extension.consulo', available: methods.has('consulo/plugins/list') },
+        { label: '$(symbol-keyword) Choose Languages', command: 'consulo.chooseLanguages' },
+        { label: '$(package) Choose Plugin Templates', command: 'consulo.chooseTemplates' }
+    ];
+    const server = [
+        { label: '$(cloud-download) Check for Updates', command: 'consulo.checkForUpdates' },
+        { label: '$(versions) Select Channel', command: 'consulo.selectChannel' },
+        { label: '$(debug-restart) Restart Server', command: 'consulo.restartServer' },
+        { label: '$(output) Show Log', run: () => channel.show(true) }
+    ];
+    const usable = item => item.run || (item.available !== false && registered.has(item.command));
+    const items = [
+        { label: 'Project', kind: vscode.QuickPickItemKind.Separator },
+        ...project.filter(usable),
+        { label: 'Server', kind: vscode.QuickPickItemKind.Separator },
+        ...server.filter(usable)
+    ];
+    const picked = await vscode.window.showQuickPick(items, { placeHolder: 'Consulo' });
+    if (!picked) {
+        return;
+    }
+    if (picked.run) {
+        picked.run();
+    }
+    else {
+        vscode.commands.executeCommand(picked.command);
+    }
+}
+
 async function activate(context) {
     channel = vscode.window.createOutputChannel('Consulo');
     diagnostics = vscode.languages.createDiagnosticCollection('consulo');
@@ -458,6 +504,8 @@ async function activate(context) {
     await scope.informOnce(context);
     scope.register(context);
     context.subscriptions.push(vscode.commands.registerCommand('consulo.reloadProjects', reloadProjects));
+    // registered before the server starts: it is how a server which stopped is started again
+    context.subscriptions.push(vscode.commands.registerCommand('consulo.restartServer', restartServer));
     enabledLanguages = scope.enabledLanguages();
     SELECTOR = scope.selector(enabledLanguages);
     log('working on ' + (enabledLanguages.length === 0 ? 'every file' : enabledLanguages.join(', ')));
@@ -520,8 +568,11 @@ async function activate(context) {
     }
 
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
+    statusItem = status;
     status.text = '$(consulo-logo) Consulo';
-    status.tooltip = 'Connected to the Consulo language server';
+    status.tooltip = 'Connected to the Consulo language server - click for the Consulo actions';
+    status.command = 'consulo.showActions';
+    context.subscriptions.push(vscode.commands.registerCommand('consulo.showActions', () => showActions(methods)));
     status.show();
     context.subscriptions.push(status);
     context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(didOpen));
@@ -1171,21 +1222,58 @@ async function shutdownServer() {
 }
 
 /**
+ * The server stopped on its own: what waits for it fails, the status bar tells, and the server starts again - unless it
+ * was started again a little before, then the user decides.
+ */
+async function serverStopped(context, reason) {
+    connection = undefined;
+    for (const [id, entry] of pending) {
+        entry.reject(new Error('the Consulo server stopped'));
+        pending.delete(id);
+    }
+    if (statusItem) {
+        statusItem.text = '$(error) Consulo';
+        statusItem.tooltip = 'The Consulo server stopped (' + reason + ') - click for the Consulo actions';
+    }
+
+    const lastAutoRestart = context.globalState.get(LAST_AUTO_RESTART_KEY, 0);
+    if (Date.now() - lastAutoRestart > AUTO_RESTART_INTERVAL) {
+        log('the server stopped (' + reason + '), starting it again');
+        await context.globalState.update(LAST_AUTO_RESTART_KEY, Date.now());
+        vscode.window.setStatusBarMessage('$(sync~spin) Consulo: the server stopped, starting it again', 5000);
+        await vscode.commands.executeCommand('workbench.action.restartExtensionHost');
+        return;
+    }
+    const choice = await vscode.window.showErrorMessage('Consulo: the server stopped (' + reason + ').', 'Restart', 'Show Log');
+    if (choice === 'Restart') {
+        restartServer();
+    }
+    else if (choice === 'Show Log') {
+        channel.show(true);
+    }
+}
+
+/**
  * Starts the server again, for what changed in it to apply (installed or uninstalled plugins): the server is stopped, and
  * the extension host restarts the extensions, this one with a new server.
  */
 async function restartServer() {
-    if (!serverProcess) {
+    if (!serverProcess && connection) {
+        // a server listening on a socket is not started by the extension, it can not start it again
         vscode.window.showInformationMessage('Consulo: restart the Consulo server to apply the plugin changes.');
         return;
     }
     log('restarting the server');
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Consulo: restarting the server' },
-        () => shutdownServer());
+    if (serverProcess) {
+        stopping = true;
+        await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Consulo: restarting the server' },
+            () => shutdownServer());
+    }
     await vscode.commands.executeCommand('workbench.action.restartExtensionHost');
 }
 
 async function deactivate() {
+    stopping = true;
     progress.dispose();
     await shutdownServer();
 }

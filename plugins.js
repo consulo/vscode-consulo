@@ -5,7 +5,6 @@ const channels = require('./channels');
 const VIEW_ID = 'consuloPlugins';
 const REFRESH_COMMAND = 'consulo.plugins.refresh';
 const SEARCH_COMMAND = 'consulo.plugins.search';
-const RESTART_COMMAND = 'consulo.restartServer';
 const CHECK_UPDATES_COMMAND = 'consulo.checkForUpdates';
 const SELECT_CHANNEL_COMMAND = 'consulo.selectChannel';
 const LAST_CHECK_KEY = 'consulo.updates.lastCheck';
@@ -938,7 +937,6 @@ function register(context, request, log, restart, methods, builds) {
     context.subscriptions.push(vscode.window.registerWebviewViewProvider(VIEW_ID, view));
     context.subscriptions.push(vscode.commands.registerCommand(REFRESH_COMMAND, () => view.load(true)));
     context.subscriptions.push(vscode.commands.registerCommand(SEARCH_COMMAND, () => view.focusSearch()));
-    context.subscriptions.push(vscode.commands.registerCommand(RESTART_COMMAND, () => restart()));
     vscode.commands.executeCommand('setContext', 'consulo.pluginsAvailable', true);
     context.subscriptions.push(vscode.commands.registerCommand(SELECT_CHANNEL_COMMAND, selectChannel));
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
