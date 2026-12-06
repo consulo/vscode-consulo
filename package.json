@@ -2,7 +2,7 @@
   "name": "consulo-lsp-server",
   "displayName": "Consulo LSP Server",
   "description": "Consulo as a language server: code insight, refactorings, build and run, plugins from the Consulo hub.",
-  "version": "0.0.10",
+  "version": "0.0.11",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
