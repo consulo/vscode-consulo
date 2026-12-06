@@ -1,4 +1,5 @@
 const vscode = require('vscode');
+const { saveFiles } = require('./run');
 
 /**
  * The test runs of the server in the test views of the editor: each run is a tree of its suites and tests under an item
@@ -21,6 +22,7 @@ function register(context, request, notify, runName) {
         for (const item of items) {
             roots.add(rootOf(item).label);
         }
+        await saveFiles();
         for (const name of roots) {
             const place = startedFrom.get(name);
             if (!place) {

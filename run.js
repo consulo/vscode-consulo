@@ -9,6 +9,14 @@ const buildOutput = require('./buildOutput');
 const TASK_TYPE = 'consulo';
 const terminals = new Map();
 
+/**
+ * Saves the edited files before Consulo builds or runs: it compiles what is on disk, and leaves the files open here to be
+ * saved here.
+ */
+async function saveFiles() {
+    await vscode.workspace.saveAll(false);
+}
+
 function registerBuild(context, request, log) {
     const problems = vscode.languages.createDiagnosticCollection('consulo-build');
     context.subscriptions.push(problems);
@@ -25,6 +33,7 @@ function registerBuild(context, request, log) {
         const detach = buildOutput.attachTask(write);
         let result;
         try {
+            await saveFiles();
             result = await request('consulo/build', params);
         }
         finally {
@@ -103,6 +112,7 @@ function registerRun(context, request, notify, log, onStarted) {
         try {
             // the launch kept under the name, as it may be changed there, rather than a run made from the place again
             const kept = debug.findEntry(uri, name);
+            await saveFiles();
             const started = kept
                 ? await request('consulo/runLaunch', { uri, launch: debug.resolveEntry(kept.entry, kept.folder) })
                 : await request('consulo/runFromContext', { textDocument: { uri }, position });
@@ -176,4 +186,4 @@ function terminated(params) {
     run.done = true;
 }
 
-module.exports = { registerBuild, registerRun, started, output, terminated };
+module.exports = { saveFiles, registerBuild, registerRun, started, output, terminated };
