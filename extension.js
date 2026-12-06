@@ -13,6 +13,8 @@ const plugins = require('./plugins');
 const templates = require('./templates');
 const buildOutput = require('./buildOutput');
 const tests = require('./tests');
+const diagnosticPull = require('./diagnostics');
+const liveTemplates = require('./liveTemplates');
 const jdk = require('./jdk');
 const server = require('./server');
 const debug = require('./debug');
@@ -113,8 +115,9 @@ function onMessage(message) {
     }
 }
 
-const SEVERITIES = { 1: vscode.DiagnosticSeverity.Error, 2: vscode.DiagnosticSeverity.Warning, 3: vscode.DiagnosticSeverity.Information };
 let diagnostics;
+// pulls the problems of the open documents, when the server lets them be pulled; otherwise they are pushed
+let diagnosticsPuller;
 const tokensChanged = new vscode.EventEmitter();
 const inlayHintsChanged = new vscode.EventEmitter();
 const codeLensesChanged = new vscode.EventEmitter();
@@ -206,12 +209,7 @@ function onServerNotification(message) {
     }
     if (message.method === 'textDocument/publishDiagnostics') {
         const params = message.params;
-        const items = (params.diagnostics || []).map(item => {
-            const range = new vscode.Range(item.range.start.line, item.range.start.character, item.range.end.line, item.range.end.character);
-            const diagnostic = new vscode.Diagnostic(range, item.message, SEVERITIES[item.severity]);
-            diagnostic.source = item.source;
-            return diagnostic;
-        });
+        const items = (params.diagnostics || []).map(diagnosticPull.toDiagnostic);
         diagnostics.set(vscode.Uri.parse(params.uri), items);
         log('diagnostics v' + params.version + ' -> ' + JSON.stringify(items.map(item => item.message)));
     }
@@ -262,6 +260,13 @@ async function onServerRequest(message) {
     if (message.method === 'workspace/codeLens/refresh') {
         codeLensesChanged.fire();
         refreshLineMarkers();
+        write({ jsonrpc: '2.0', id: message.id, result: null });
+        return;
+    }
+    if (message.method === 'workspace/diagnostic/refresh') {
+        if (diagnosticsPuller) {
+            diagnosticsPuller.refresh();
+        }
         write({ jsonrpc: '2.0', id: message.id, result: null });
         return;
     }
@@ -393,6 +398,9 @@ function didOpen(document) {
         textDocument: { uri: document.uri.toString(), languageId: document.languageId, version: document.version, text: document.getText() }
     });
     log('didOpen ' + (document.uri.scheme === 'file' ? document.uri.fsPath : document.uri.toString()));
+    if (diagnosticsPuller) {
+        diagnosticsPuller.opened(document);
+    }
 }
 
 /**
@@ -548,10 +556,21 @@ async function activate(context) {
         processId: process.pid,
         rootUri: folders.length > 0 ? folders[0].uri.toString() : null,
         workspaceFolders: folders.map(folder => ({ uri: folder.uri.toString(), name: folder.name })),
-        capabilities: {}
+        capabilities: {
+            textDocument: { diagnostic: {} },
+            workspace: { diagnostics: { refreshSupport: true } }
+        }
     });
     log('initialized: ' + JSON.stringify(result.capabilities));
     notify('initialized', {});
+    if (result.capabilities.diagnosticProvider) {
+        diagnosticsPuller = diagnosticPull.createPuller(
+            diagnostics,
+            request,
+            () => vscode.workspace.textDocuments.filter(isOurs),
+            log
+        );
+    }
 
     icons.init(context, log);
     languages.sync(context, request, log).catch(error => log('languages: ' + error.message));
@@ -600,6 +619,9 @@ async function activate(context) {
     context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(document => {
         if (isOurs(document)) {
             notify('textDocument/didClose', { textDocument: { uri: document.uri.toString() } });
+            if (diagnosticsPuller) {
+                diagnosticsPuller.closed(document);
+            }
         }
     }));
     context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => {
@@ -616,6 +638,9 @@ async function activate(context) {
                 text: change.text
             }))
         });
+        if (diagnosticsPuller) {
+            diagnosticsPuller.changed();
+        }
     }));
 
     const tokensOptions = result.capabilities.semanticTokensProvider;
@@ -835,6 +860,11 @@ async function activate(context) {
                         completion.insertText = item.insertTextFormat === 2
                             ? new vscode.SnippetString(item.textEdit.newText)
                             : item.textEdit.newText;
+                        if (item.consuloTemplate && methods.has(liveTemplates.METHOD)) {
+                            // the server fills in the variables of the template, once its key is in the text
+                            completion.insertText = item.consuloTemplate.key;
+                            completion.command = { title: '', command: liveTemplates.COMMAND, arguments: [item.consuloTemplate] };
+                        }
                     }
                     return completion;
                 }), !!(list && list.isIncomplete));
@@ -1084,6 +1114,7 @@ async function activate(context) {
         }
     }));
     // moves the caret of the editor of the document to the position and starts a rename there
+    liveTemplates.register(context, request, log);
     context.subscriptions.push(vscode.commands.registerCommand('consulo.renameAt', async (uriText, position) => {
         const editor = vscode.window.visibleTextEditors.find(candidate => candidate.document.uri.toString() === uriText);
         if (!editor) {
