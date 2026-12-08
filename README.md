@@ -44,6 +44,8 @@ When none is, it asks to download Eclipse Temurin JDK 25 from adoptium.net, or t
 - code insight of the Consulo plugins: highlighting, diagnostics, completion, hover, navigation, references,
   inlay hints, folding, formatting, structure of the file
 - quick fixes and intentions as code actions; refactorings show the changes in VS Code's Refactor Preview
+- Enter as in Consulo (closes an unmatched `{`, goes on with a comment), **Shift+Enter** starts a line below,
+  **Ctrl+Shift+Enter** (**Cmd+Shift+Enter** on macOS) completes the statement
 - build the project, run from code lenses
 - **Consulo** view in the activity bar:
   - *Installed*: the plugins of the server, whether each is loaded, uninstall

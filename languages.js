@@ -361,12 +361,11 @@ function nameIcons(keys) {
 }
 
 /**
- * Makes the editor know the file types of the server: asks for them, and when they differ from what is installed,
- * generates an extension that declares them with their icons, installs it and reloads the window.
+ * Makes the editor know the file types of the server: when they differ from what is installed, generates an
+ * extension that declares them with their icons, installs it and reloads the window.
  */
-async function sync(context, request, log) {
-    const fileTypes = await request('consulo/fileTypes', null);
-    if (!fileTypes || fileTypes.length === 0) {
+async function sync(context, fileTypes, request, log) {
+    if (fileTypes.length === 0) {
         return;
     }
 
@@ -410,4 +409,11 @@ async function sync(context, request, log) {
     }
 }
 
-module.exports = { sync, iconName };
+/**
+ * @returns the languages of the editor for the file types the server knows the language of
+ */
+function understood(fileTypes) {
+    return [...new Set(fileTypes.filter(fileType => fileType.language).map(languageId))];
+}
+
+module.exports = { sync, understood, iconName };

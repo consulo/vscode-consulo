@@ -14,6 +14,7 @@ const templates = require('./templates');
 const buildOutput = require('./buildOutput');
 const tests = require('./tests');
 const diagnosticPull = require('./diagnostics');
+const enter = require('./enter');
 const liveTemplates = require('./liveTemplates');
 const jdk = require('./jdk');
 const server = require('./server');
@@ -127,6 +128,10 @@ let refreshLineMarkers = () => {};
 let updateSettings = () => {};
 // the Plugins view, once the server can list plugins
 let pluginsView;
+// by uri: the version of the document the server was told of last
+const sentVersions = new Map();
+// takes a change of a document before the server is told of it
+let onTyping = () => {};
 // takes the build and sync events of the server
 let onBuildEvent = () => {};
 let onTestEvent = () => {};
@@ -394,6 +399,7 @@ function didOpen(document) {
     if (!isOurs(document)) {
         return;
     }
+    sentVersions.set(document.uri.toString(), document.version);
     notify('textDocument/didOpen', {
         textDocument: { uri: document.uri.toString(), languageId: document.languageId, version: document.version, text: document.getText() }
     });
@@ -573,11 +579,19 @@ async function activate(context) {
     }
 
     icons.init(context, log);
-    languages.sync(context, request, log).catch(error => log('languages: ' + error.message));
+    const fileTypesLoaded = request('consulo/fileTypes', null).then(fileTypes => fileTypes || []);
+    fileTypesLoaded.then(fileTypes => languages.sync(context, fileTypes, request, log))
+        .catch(error => log('languages: ' + error.message));
 
     vscode.workspace.textDocuments.forEach(didOpen);
     const experimental = result.capabilities.experimental || {};
     const methods = new Set((experimental.consulo && experimental.consulo.methods) || []);
+    if (methods.has(enter.METHOD)) {
+        fileTypesLoaded.then(fileTypes => {
+            onTyping = enter.register(context, request, log, languages.understood(fileTypes)
+                .filter(language => enabledLanguages.length === 0 || enabledLanguages.includes(language)));
+        }).catch(error => log('enter: ' + error.message));
+    }
     if (methods.has('consulo/build')) {
         run.registerBuild(context, request, log);
     }
@@ -618,6 +632,7 @@ async function activate(context) {
     context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(didOpen));
     context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(document => {
         if (isOurs(document)) {
+            sentVersions.delete(document.uri.toString());
             notify('textDocument/didClose', { textDocument: { uri: document.uri.toString() } });
             if (diagnosticsPuller) {
                 diagnosticsPuller.closed(document);
@@ -628,8 +643,11 @@ async function activate(context) {
         if (!isOurs(event.document) || event.contentChanges.length === 0) {
             return;
         }
+        const uri = event.document.uri.toString();
+        onTyping(event, sentVersions.get(uri));
+        sentVersions.set(uri, event.document.version);
         notify('textDocument/didChange', {
-            textDocument: { uri: event.document.uri.toString(), version: event.document.version },
+            textDocument: { uri, version: event.document.version },
             contentChanges: event.contentChanges.map(change => ({
                 range: {
                     start: { line: change.range.start.line, character: change.range.start.character },

@@ -4,6 +4,7 @@
   "description": "Consulo as a language server: code insight, refactorings, build and run, plugins from the Consulo hub.",
   "version": "0.0.11",
   "license": "Apache-2.0",
+  "pricing": "Free",
   "repository": {
     "type": "git",
     "url": "https://github.com/consulo/vscode-consulo.git"
@@ -203,6 +204,24 @@
         "title": "Reload Projects",
         "category": "Consulo",
         "icon": "$(sync)"
+      },
+      {
+        "command": "consulo.completeStatement",
+        "title": "Complete Statement",
+        "category": "Consulo"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "editor.action.insertLineAfter",
+        "key": "shift+enter",
+        "when": "editorTextFocus && !editorReadonly && editorLangId in consulo.enterLanguages && resourceScheme == file"
+      },
+      {
+        "command": "consulo.completeStatement",
+        "key": "ctrl+shift+enter",
+        "mac": "cmd+shift+enter",
+        "when": "editorTextFocus && !editorReadonly && editorLangId in consulo.enterLanguages && resourceScheme == file"
       }
     ],
     "menus": {
@@ -242,6 +261,10 @@
         {
           "command": "consulo.reloadProjects",
           "when": "consulo.reloadAvailable"
+        },
+        {
+          "command": "consulo.completeStatement",
+          "when": "editorTextFocus && !editorReadonly && editorLangId in consulo.enterLanguages"
         }
       ]
     },
