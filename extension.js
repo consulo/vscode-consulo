@@ -138,6 +138,31 @@ let onTestEvent = () => {};
 let lastRunName;
 let onRunStarted = () => {};
 
+/**
+ * The server moved a file open here - renamed it with its class: the new place already has the text, so its editors take
+ * the place of the old ones, whose file is gone. Unsaved changes of the old place are in the text of the new one.
+ */
+async function moveEditors(params) {
+    const oldUri = vscode.Uri.parse(params.oldUri).toString();
+    const newUri = vscode.Uri.parse(params.newUri);
+    for (const group of vscode.window.tabGroups.all) {
+        const tab = group.tabs.find(candidate => candidate.input instanceof vscode.TabInputText && candidate.input.uri.toString() === oldUri);
+        if (!tab) {
+            continue;
+        }
+        await vscode.window.showTextDocument(newUri, { viewColumn: group.viewColumn, preview: tab.isPreview, preserveFocus: !tab.isActive });
+        const oldDocument = vscode.workspace.textDocuments.find(document => document.uri.toString() === oldUri);
+        if (oldDocument && oldDocument.isDirty) {
+            await vscode.window.showTextDocument(oldDocument, { viewColumn: group.viewColumn, preserveFocus: true });
+            await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+            await vscode.window.showTextDocument(newUri, { viewColumn: group.viewColumn, preserveFocus: !tab.isActive });
+        }
+        else {
+            await vscode.window.tabGroups.close(tab, true);
+        }
+    }
+}
+
 function onServerNotification(message) {
     if (message.method === 'window/showMessage') {
         // a notification of Consulo: shown as one of the editor, without waiting for the user
@@ -195,6 +220,10 @@ function onServerNotification(message) {
     }
     if (message.method === 'consulo/launch/remember') {
         debug.remember(message.params, log);
+        return;
+    }
+    if (message.method === 'consulo/fileMoved') {
+        moveEditors(message.params).then(undefined, error => log('fileMoved: ' + error.message));
         return;
     }
     if (message.method === 'consulo/showDocument') {
