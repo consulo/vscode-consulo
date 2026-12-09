@@ -226,6 +226,13 @@ function onServerNotification(message) {
         moveEditors(message.params).then(undefined, error => log('fileMoved: ' + error.message));
         return;
     }
+    if (message.method === 'consulo/renameAt') {
+        // a refactoring of the server left a name to type - its in-place rename, a variable it introduced: renamed here
+        const params = message.params;
+        vscode.commands.executeCommand('consulo.renameAt', params.uri, params.position)
+            .then(undefined, error => log('renameAt: ' + error.message));
+        return;
+    }
     if (message.method === 'consulo/showDocument') {
         // the server navigated somewhere - a gutter icon's target, a declaration a quick fix created: it is shown here
         const params = message.params;
