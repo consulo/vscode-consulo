@@ -61,3 +61,4 @@ table.table tr:hover td { background: var(--vscode-list-hoverBackground); }
 .disabled { opacity: 0.5; pointer-events: none; }
 .unsupported { color: var(--vscode-errorForeground); font-style: italic; }
 .empty { color: var(--vscode-descriptionForeground); align-self: center; margin: auto; }
+.html { padding: 2px 0; } .html ul { margin: 4px 0; padding-left: 20px; }

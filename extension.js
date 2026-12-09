@@ -6,7 +6,7 @@ const path = require('path');
 const languages = require('./languages');
 const icons = require('./icons');
 const lineMarkers = require('./lineMarkers');
-const settings = require('./settings');
+const ui = require('./ui');
 const progress = require('./progress');
 const run = require('./run');
 const plugins = require('./plugins');
@@ -125,7 +125,7 @@ const codeLensesChanged = new vscode.EventEmitter();
 // the gutter icons are drawn again whenever the lenses are: once the analysis of the server finished
 let refreshLineMarkers = () => {};
 // takes the changes of an open settings page
-let updateSettings = () => {};
+let uiWindows;
 // the Plugins view, once the server can list plugins
 let pluginsView;
 // by uri: the version of the document the server was told of last
@@ -166,7 +166,21 @@ function onServerNotification(message) {
         return;
     }
     if (message.method === 'consulo/ui/update') {
-        updateSettings(message.params);
+        if (uiWindows) {
+            uiWindows.update(message.params);
+        }
+        return;
+    }
+    if (message.method === 'consulo/ui/show') {
+        if (uiWindows) {
+            uiWindows.show(message.params).then(undefined, error => log('ui/show: ' + error.message));
+        }
+        return;
+    }
+    if (message.method === 'consulo/ui/closed') {
+        if (uiWindows) {
+            uiWindows.closed(message.params);
+        }
         return;
     }
     if (message.method === 'consulo/dap/event') {
@@ -1150,7 +1164,7 @@ async function activate(context) {
     }));
 
     refreshLineMarkers = lineMarkers.register(context, request, log, isOurs, SELECTOR);
-    updateSettings = settings.register(context, request, log);
+    uiWindows = ui.register(context, request, log);
     onBuildEvent = buildOutput.register(context);
     const testViews = tests.register(context, request, notify, () => lastRunName);
     onTestEvent = testViews.onEvent;

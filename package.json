@@ -335,6 +335,14 @@
           }
         ]
       }
+    ],
+    "customEditors": [
+      {
+        "viewType": "consulo.dialog",
+        "displayName": "Consulo Dialog",
+        "selector": [{ "filenamePattern": "/consulo-dialog/**" }],
+        "priority": "option"
+      }
     ]
   },
   "scripts": {

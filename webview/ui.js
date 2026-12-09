@@ -1,4 +1,4 @@
-// The settings page drawn in the webview: the nodes the server tells become elements here, what the user does goes
+// A unified window drawn in the webview, a settings page or a dialog: the nodes the server tells become elements here, what the user does goes
 // back to the extension as messages.
 const vscode = acquireVsCodeApi();
 let icons = {};
@@ -63,6 +63,11 @@ function render(node) {
       if (node.text) {
         element.appendChild(document.createTextNode(node.text));
       }
+      break;
+    }
+    case 'html': {
+      element = el('div', 'html');
+      element.appendChild(sanitize(node.html || ''));
       break;
     }
     case 'link': {
@@ -384,6 +389,36 @@ window.addEventListener('message', event => {
     show(message.root);
   }
 });
-document.getElementById('ok').onclick = () => vscode.postMessage({ type: 'close', apply: true });
-document.getElementById('cancel').onclick = () => vscode.postMessage({ type: 'close', apply: false });
+// a settings page has OK and Cancel of its own, a window of the server has its buttons in its content
+const okButton = document.getElementById('ok');
+if (okButton) {
+    okButton.onclick = () => vscode.postMessage({ type: 'close', apply: true });
+    document.getElementById('cancel').onclick = () => vscode.postMessage({ type: 'close', apply: false });
+}
+// the html of the server, such as the conflicts of a refactoring, without what could act or load anything: the policy of
+// the page forbids that too
+function sanitize(html) {
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  const fragment = document.createDocumentFragment();
+  const copy = (source, target) => {
+    for (const child of Array.from(source.childNodes)) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        target.appendChild(document.createTextNode(child.textContent));
+      }
+      else if (child.nodeType === Node.ELEMENT_NODE) {
+        const tag = child.tagName.toLowerCase();
+        if (['script', 'style', 'iframe', 'object', 'embed', 'img', 'link', 'meta', 'head'].includes(tag)) {
+          continue;
+        }
+        const allowed = ['b', 'i', 'u', 'em', 'strong', 'code', 'pre', 'br', 'p', 'ul', 'ol', 'li', 'span', 'div', 'table', 'tr', 'td', 'th', 'tbody', 'thead'];
+        const element = document.createElement(allowed.includes(tag) ? tag : 'span');
+        copy(child, element);
+        target.appendChild(element);
+      }
+    }
+  };
+  copy(parsed.body, fragment);
+  return fragment;
+}
+
 vscode.postMessage({ type: 'ready' });
