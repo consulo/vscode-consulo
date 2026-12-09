@@ -309,6 +309,36 @@ function renderTree(node) {
   return list;
 }
 
+// a text cell of a table being edited: Enter or leaving it commits, Escape keeps what was there
+function editText(td, content, value, commit) {
+  const input = el('input', 'cell-editor');
+  input.value = value;
+  let done = false;
+  const finish = apply => {
+    if (done) {
+      return;
+    }
+    done = true;
+    td.replaceChild(content, input);
+    if (apply && input.value !== value) {
+      commit(input.value);
+    }
+  };
+  input.onkeydown = event => {
+    if (event.key === 'Enter') {
+      finish(true);
+    }
+    else if (event.key === 'Escape') {
+      finish(false);
+    }
+  };
+  input.onblur = () => finish(true);
+  input.onclick = event => event.stopPropagation();
+  td.replaceChild(input, content);
+  input.focus();
+  input.select();
+}
+
 function renderTable(node) {
   const list = el('div', 'list');
   list.tabIndex = 0;
@@ -324,13 +354,35 @@ function renderTable(node) {
   }
   for (const row of node.rows || []) {
     const tr = el('tr', row.selected ? 'selected' : '');
-    for (const cell of row.cells) {
+    row.cells.forEach((cell, column) => {
       const td = el('td');
-      const content = el('span', 'text');
-      segments(content, cell);
-      td.appendChild(content);
+      const edit = value => send(node.id, 'edit', { row: row.index, column, value });
+      if (cell.check !== undefined) {
+        const box = el('input');
+        box.type = 'checkbox';
+        box.checked = !!cell.check;
+        box.disabled = !cell.editable;
+        box.onclick = event => event.stopPropagation();
+        box.onchange = () => edit(box.checked);
+        td.appendChild(box);
+      }
+      else {
+        const content = el('span', 'text');
+        segments(content, cell);
+        td.appendChild(content);
+        // a click edits at once: selecting the row first would draw the table anew under a second click
+        if (cell.editable) {
+          td.classList.add('editable');
+          td.onclick = event => {
+            event.stopPropagation();
+            if (!td.querySelector('input')) {
+              editText(td, content, cell.value || '', edit);
+            }
+          };
+        }
+      }
       tr.appendChild(td);
-    }
+    });
     tr.onclick = () => { list.focus(); send(node.id, 'select', row.index); };
     table.appendChild(tr);
   }
