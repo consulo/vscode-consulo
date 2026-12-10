@@ -137,6 +137,36 @@ let onBuildEvent = () => {};
 let onTestEvent = () => {};
 let lastRunName;
 let onRunStarted = () => {};
+// where completion was asked last - the server tells when a completion it answered early there has all its variants
+let lastCompletion = null;
+// how long after asking a completion is still shown, for its rest to be added
+const COMPLETION_READY_MILLIS = 10000;
+
+/**
+ * The server finished a completion it answered early with what it had then. VS Code adds nothing to a suggest list it
+ * shows, and asks nothing while it shows one, so the list is closed and opened again: the server answers that from the
+ * finished completion, with the variants shown first and the rest after them. Only where nothing changed since -
+ * the same document, as it was, the caret where completion was asked.
+ */
+function completionReady(params) {
+    log('completionReady ' + params.uri.split('/').pop() + ' ' + params.position.line + ':' + params.position.character);
+    const editor = vscode.window.activeTextEditor;
+    const last = lastCompletion;
+    if (!editor || !last || Date.now() - last.at > COMPLETION_READY_MILLIS) {
+        return;
+    }
+    const caret = editor.selection.active;
+    if (editor.document.uri.toString() !== params.uri || last.uri !== params.uri
+        || editor.document.version !== last.version || !editor.selection.isEmpty
+        || caret.line !== params.position.line || caret.character !== params.position.character
+        || last.line !== params.position.line || last.character !== params.position.character) {
+        return;
+    }
+    lastCompletion = null;
+    vscode.commands.executeCommand('hideSuggestWidget')
+        .then(() => vscode.commands.executeCommand('editor.action.triggerSuggest'))
+        .then(undefined, error => log('completionReady: ' + error.message));
+}
 
 /**
  * The server moved a file open here - renamed it with its class: the new place already has the text, so its editors take
@@ -224,6 +254,10 @@ function onServerNotification(message) {
     }
     if (message.method === 'consulo/fileMoved') {
         moveEditors(message.params).then(undefined, error => log('fileMoved: ' + error.message));
+        return;
+    }
+    if (message.method === 'consulo/completionReady') {
+        completionReady(message.params);
         return;
     }
     if (message.method === 'consulo/renameAt') {
@@ -614,7 +648,9 @@ async function activate(context) {
         workspaceFolders: folders.map(folder => ({ uri: folder.uri.toString(), name: folder.name })),
         capabilities: {
             textDocument: { diagnostic: {} },
-            workspace: { diagnostics: { refreshSupport: true } }
+            workspace: { diagnostics: { refreshSupport: true } },
+            // a completion still calculating is answered with what it has, and the rest follows - see completionReady
+            experimental: { consulo: { asyncCompletion: true } }
         }
     });
     log('initialized: ' + JSON.stringify(result.capabilities));
@@ -908,13 +944,22 @@ async function activate(context) {
     if (completionOptions) {
         context.subscriptions.push(vscode.languages.registerCompletionItemProvider(SELECTOR, {
             async provideCompletionItems(document, position, token) {
+                lastCompletion = {
+                    uri: document.uri.toString(),
+                    line: position.line,
+                    character: position.character,
+                    version: document.version,
+                    at: Date.now()
+                };
+                const started = Date.now();
                 const list = await request('textDocument/completion', {
                     textDocument: { uri: document.uri.toString() },
                     position: { line: position.line, character: position.character }
                 }, token);
                 const items = (list && list.items) || [];
                 log('completion ' + path.basename(document.uri.fsPath) + ' ' + position.line + ':' + position.character
-                    + ' -> ' + items.length + ' items: ' + items.slice(0, 8).map(item => item.label).join(', '));
+                    + ' -> ' + items.length + ' items' + (list && list.isIncomplete ? ' (incomplete)' : '')
+                    + ' in ' + (Date.now() - started) + 'ms: ' + items.slice(0, 8).map(item => item.label).join(', '));
                 await icons.resolve(items.map(item => item.consuloIcon), request);
                 // incomplete: what Consulo offers depends on the typed prefix, so it is asked again as the user types
                 return new vscode.CompletionList(items.map(item => {
