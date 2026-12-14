@@ -108,8 +108,12 @@ function onMessage(message) {
         // a cancelled request is not a failure
         if (message.error.code !== -32800) {
             log(entry.method + ' failed: ' + message.error.message);
+            entry.reject(new Error(message.error.message));
         }
-        entry.reject(new Error(message.error.message));
+        else {
+            // VS Code keeps what it shows for a cancelled answer
+            entry.reject(new vscode.CancellationError());
+        }
     }
     else {
         entry.resolve(message.result);
@@ -752,12 +756,29 @@ async function activate(context) {
         const legend = new vscode.SemanticTokensLegend(tokensOptions.legend.tokenTypes, tokensOptions.legend.tokenModifiers || []);
         context.subscriptions.push(vscode.languages.registerDocumentSemanticTokensProvider(SELECTOR, {
             onDidChangeSemanticTokens: tokensChanged.event,
-            async provideDocumentSemanticTokens(document) {
-                const tokens = await request('textDocument/semanticTokens/full', { textDocument: { uri: document.uri.toString() } });
+            async provideDocumentSemanticTokens(document, token) {
+                const tokens = await request('textDocument/semanticTokens/full', { textDocument: { uri: document.uri.toString() } }, token);
                 const data = (tokens && tokens.data) || [];
                 log('semanticTokens ' + path.basename(document.uri.fsPath) + ' -> ' + (data.length / 5) + ' tokens');
-                return new vscode.SemanticTokens(new Uint32Array(data));
-            }
+                return new vscode.SemanticTokens(new Uint32Array(data), tokens && tokens.resultId);
+            },
+            // only what changed since the tokens VS Code has comes back
+            provideDocumentSemanticTokensEdits: tokensOptions.full && tokensOptions.full.delta ? async (document, previousResultId, token) => {
+                const result = await request('textDocument/semanticTokens/full/delta', {
+                    textDocument: { uri: document.uri.toString() },
+                    previousResultId
+                }, token);
+                if (result && result.edits) {
+                    log('semanticTokens ' + path.basename(document.uri.fsPath) + ' -> ' + result.edits.length + ' edits');
+                    return new vscode.SemanticTokensEdits(
+                        result.edits.map(edit => new vscode.SemanticTokensEdit(edit.start, edit.deleteCount, new Uint32Array(edit.data || []))),
+                        result.resultId
+                    );
+                }
+                const data = (result && result.data) || [];
+                log('semanticTokens ' + path.basename(document.uri.fsPath) + ' -> ' + (data.length / 5) + ' tokens');
+                return new vscode.SemanticTokens(new Uint32Array(data), result && result.resultId);
+            } : undefined
         }, legend));
     }
 
