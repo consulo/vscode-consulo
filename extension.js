@@ -412,11 +412,12 @@ async function onServerRequest(message) {
     }
     if (message.method === 'window/showMessageRequest') {
         const params = message.params;
-        const titles = (params.actions || []).map(action => action.title);
+        // a modal question has a Cancel of its own unless one of the buttons is told to be it
+        const items = (params.actions || []).map(action => ({ title: action.title, isCloseAffordance: !!action.cancel }));
         const show = params.type === 1 ? vscode.window.showErrorMessage
             : params.type === 2 ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
-        const chosen = await show(params.message, { modal: true }, ...titles);
-        write({ jsonrpc: '2.0', id: message.id, result: chosen ? { title: chosen } : null });
+        const chosen = await show(params.message, { modal: true }, ...items);
+        write({ jsonrpc: '2.0', id: message.id, result: chosen ? { title: chosen.title } : null });
         return;
     }
     write({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found: ' + message.method } });

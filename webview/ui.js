@@ -4,6 +4,70 @@ const vscode = acquireVsCodeApi();
 let icons = {};
 // the nodes the user collapsed, the server keeps them expanded otherwise
 const collapsed = new Set();
+// how long the user pauses before what is typed so far is told
+const TYPING_DELAY = 200;
+
+// a new tree is drawn only once a press of the mouse is over and no list of a select is open: drawing replaces the
+// elements, which would lose the click or close the list
+let pressed = false;
+let openSelect = 0;
+let pending = null;
+
+function draw(message) {
+  if (pressed || openSelect) {
+    pending = message;
+    return;
+  }
+  pending = null;
+  icons = message.icons || {};
+  show(message.root);
+}
+
+function drawPending() {
+  if (pending) {
+    draw(pending);
+  }
+}
+
+window.addEventListener('pointerdown', () => { pressed = true; }, true);
+for (const type of ['pointerup', 'pointercancel']) {
+  // the click comes after it
+  window.addEventListener(type, () => setTimeout(() => { pressed = false; drawPending(); }, 0), true);
+}
+window.addEventListener('blur', () => { pressed = false; drawPending(); });
+// an open list keeps the mouse for itself, so the page sees it move only once the list is closed
+window.addEventListener('pointermove', event => {
+  if (openSelect && event.buttons === 0 && Date.now() - openSelect > 300) {
+    selectClosed();
+  }
+}, true);
+
+function selectClosed() {
+  openSelect = 0;
+  drawPending();
+}
+
+// tells a text while it is typed, and at once when the field is left or Enter is pressed
+function commitTyped(field, node, multiline) {
+  let timer = null;
+  const commit = () => {
+    clearTimeout(timer);
+    if (field.value !== node.value) {
+      node.value = field.value;
+      send(node.id, 'change', field.value);
+    }
+  };
+  field.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(commit, TYPING_DELAY);
+  };
+  field.onchange = commit;
+  field.onkeydown = event => {
+    if (event.key === 'Enter' && !multiline) {
+      commit();
+    }
+  };
+}
 
 function send(id, event, value) {
   vscode.postMessage({ type: 'event', id, event, value });
@@ -104,20 +168,57 @@ function render(node) {
       element.appendChild(document.createTextNode(node.text || ''));
       break;
     }
+    case 'radio': {
+      element = el('label', 'text');
+      const button = el('input');
+      button.type = 'radio';
+      button.checked = !!node.value;
+      // the group is the one of the server: it tells which of its buttons are off
+      button.onchange = () => send(node.id, 'change', true);
+      element.appendChild(button);
+      element.appendChild(document.createTextNode(node.text || ''));
+      break;
+    }
+    case 'select': {
+      element = el('div', 'input');
+      const select = el('select');
+      (node.options || []).forEach((text, index) => {
+        const option = el('option');
+        option.value = String(index);
+        option.textContent = text;
+        select.appendChild(option);
+      });
+      select.selectedIndex = node.selected;
+      select.onpointerdown = () => { openSelect = Date.now(); };
+      select.onkeydown = selectClosed;
+      select.onblur = selectClosed;
+      select.onchange = () => { send(node.id, 'change', select.selectedIndex); selectClosed(); };
+      element.appendChild(select);
+      break;
+    }
+    case 'textarea': {
+      element = el('div', 'input area');
+      const area = el('textarea');
+      area.value = node.value;
+      area.readOnly = !node.editable;
+      area.spellcheck = false;
+      area.rows = 5;
+      commitTyped(area, node, true);
+      element.appendChild(area);
+      break;
+    }
+    case 'message': {
+      element = el('div', 'message ' + node.style);
+      element.appendChild(node.html ? sanitize(node.html) : document.createTextNode(node.text || ''));
+      break;
+    }
     case 'input': {
       element = el('div', 'input');
       const input = el('input');
       input.value = node.value;
       input.readOnly = !node.editable;
       input.dataset.id = node.id;
-      const commit = () => {
-        if (input.value !== node.value) {
-          node.value = input.value;
-          send(node.id, 'change', input.value);
-        }
-      };
-      input.onchange = commit;
-      input.onkeydown = event => { if (event.key === 'Enter') { commit(); } };
+      commitTyped(input, node, false);
       for (const extension of (node.extensions || []).filter(it => it.left)) {
         element.appendChild(extensionButton(node, extension));
       }
@@ -154,6 +255,13 @@ function render(node) {
     }
     case 'grid': {
       element = el('div', 'grid');
+      const columns = [];
+      for (const cell of node.children || []) {
+        columns[cell.column] = columns[cell.column] || cell.fill;
+      }
+      if (columns.some(fill => fill)) {
+        element.style.gridTemplateColumns = Array.from(columns, fill => fill ? 'minmax(0, 1fr)' : 'max-content').join(' ');
+      }
       for (const cell of node.children || []) {
         const child = render(cell);
         if (child) {
@@ -183,8 +291,9 @@ function render(node) {
       const title = el('div', 'group-title');
       title.textContent = node.text;
       element.appendChild(title);
-      for (const child of node.children || []) {
-        append(element, render(child));
+      const children = node.children || [];
+      for (const child of children) {
+        append(element, render(child), children.length === 1);
       }
       break;
     }
@@ -385,16 +494,28 @@ function renderTable(node) {
     });
     tr.onclick = () => { list.focus(); send(node.id, 'select', row.index); };
     table.appendChild(tr);
+    if (row.details) {
+      const details = el('tr', 'details');
+      const td = el('td');
+      td.colSpan = Math.max(1, row.cells.length);
+      append(td, render(row.details));
+      details.appendChild(td);
+      table.appendChild(details);
+    }
   }
   list.appendChild(table);
   return list;
+}
+
+function isTextField(element) {
+  return element.tagName === 'TEXTAREA' || element.tagName === 'INPUT' && element.type === 'text';
 }
 
 function show(root) {
   // keep what the user is in the middle of: the focused field, the scroll of the lists
   const active = document.activeElement;
   const focusedNode = active && active.closest('[data-node]') ? active.closest('[data-node]').dataset.node : null;
-  const focusedInput = active && active.tagName === 'INPUT' ? { value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
+  const focusedInput = active && isTextField(active) ? { value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
   const scrolls = {};
   document.querySelectorAll('.list, .scroll, .second').forEach(element => {
     const owner = element.dataset.node || (element.closest('[data-node]') || {}).dataset?.node;
@@ -420,9 +541,9 @@ function show(root) {
   });
   if (focusedNode) {
     const target = container.querySelector('[data-node="' + focusedNode + '"]');
-    const focusable = target && (target.matches('input, .list, button') ? target : target.querySelector('input, .list, button'));
+    const focusable = target && (target.matches('input, select, textarea, .list, button') ? target : target.querySelector('input, select, textarea, .list, button'));
     if (focusable) {
-      if (focusedInput && focusable.tagName === 'INPUT') {
+      if (focusedInput && isTextField(focusable)) {
         focusable.value = focusedInput.value;
         focusable.focus();
         focusable.setSelectionRange(focusedInput.start, focusedInput.end);
@@ -437,8 +558,7 @@ function show(root) {
 window.addEventListener('message', event => {
   const message = event.data;
   if (message.type === 'render') {
-    icons = message.icons || {};
-    show(message.root);
+    draw(message);
   }
 });
 // a settings page has OK and Cancel of its own, a window of the server has its buttons in its content

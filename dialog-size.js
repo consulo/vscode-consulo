@@ -15,6 +15,9 @@ const VISIBLE_ITEMS = 12;
 const MIN_ITEMS = 5;
 // an html text wraps at this width
 const HTML_WIDTH = 600;
+// the room of the details a row of a table may open
+const DETAILS_HEIGHT = 120;
+const TEXT_AREA = { width: 420, height: 5 * LINE_HEIGHT + 10 };
 
 const COLUMN_GAP = 6;
 const ROW_GAP = 4;
@@ -105,7 +108,11 @@ function table(node) {
         });
     }
     const visible = Math.min(Math.max(rows.length, MIN_ITEMS), VISIBLE_ITEMS) + (node.headers ? 1 : 0);
-    return { width: Math.max(widths.reduce((sum, width) => sum + width, 0), 240), height: visible * ITEM_HEIGHT + 2 };
+    // an open row does not make the window grow, which cannot be resized once open: the room is there from the start
+    return {
+        width: Math.max(widths.reduce((sum, width) => sum + width, 0), node.expandable ? 560 : 240),
+        height: visible * ITEM_HEIGHT + 2 + (node.expandable ? DETAILS_HEIGHT : 0)
+    };
 }
 
 function grid(node) {
@@ -139,6 +146,13 @@ function measure(node) {
             return node.text
                 ? { width: iconWidth(node.icon) + textWidth(node.text) + 26, height: CONTROL_HEIGHT }
                 : { width: 22, height: 22 };
+        case 'message':
+            return html(node.html || node.text);
+        case 'select':
+            return { width: Math.max(80, ...(node.options || []).map(textWidth)) + 28, height: CONTROL_HEIGHT };
+        case 'textarea':
+            return TEXT_AREA;
+        case 'radio':
         case 'checkbox':
             return { width: textWidth(node.text) + 22, height: LINE_HEIGHT + 2 };
         case 'input':
